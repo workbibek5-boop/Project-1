@@ -20,6 +20,10 @@ import {
   BillingCounter,
   CustomerCategory,
   SerialCounterRecord,
+  SupplierPaymentRecord,
+  CustomerAdvanceRecord,
+  BackupValidationResult,
+  RestoreBackupOptions,
   clothingDb,
 } from '../db/indexedDb';
 import { INITIAL_CLOTHING_PRODUCTS } from '../data/clothingSeed';
@@ -35,6 +39,9 @@ export interface BusinessMetrics {
   todayExpensesTotal: number;
   todayGrossProfit: number;
   todayNetProfit: number;
+  totalSupplierPayable: number;
+  totalCustomerAdvances: number;
+  todayCashCollected: number;
 }
 
 interface ClothingWholesaleContextType {
@@ -50,6 +57,8 @@ interface ClothingWholesaleContextType {
   stockMovements: StockMovement[];
   customers: WholesaleCustomer[];
   suppliers: WholesaleSupplier[];
+  supplierPayments: SupplierPaymentRecord[];
+  customerAdvances: CustomerAdvanceRecord[];
   expenses: WholesaleExpense[];
   categories: WholesaleCategory[];
   serialUsers: SerialUserAccount[];
@@ -85,6 +94,18 @@ interface ClothingWholesaleContextType {
   // Refund / Reversal
   reverseSale: (saleId: string, reason: string) => Promise<{ success: boolean; error?: string }>;
 
+  // Confirmed Bill Payment Recording
+  recordBillPayment: (
+    saleId: string,
+    paymentData: {
+      amount: number;
+      paymentMethod: string;
+      reference: string;
+      notes?: string;
+      staffName?: string;
+    }
+  ) => Promise<{ success: boolean; error?: string; sale?: CashSale }>;
+
   // Customers, Suppliers, Expenses, Categories
   saveCustomer: (customer: WholesaleCustomer) => Promise<{ success: boolean; error?: string }>;
   deleteCustomer: (id: string) => Promise<{ success: boolean; error?: string }>;
@@ -97,13 +118,43 @@ interface ClothingWholesaleContextType {
     businessName?: string;
     city?: string;
     address?: string;
+    customPassword?: string;
+    fourDigitCode?: string;
+    status?: 'active' | 'inactive';
+    approvalStatus?: 'approved' | 'pending' | 'rejected';
   }) => Promise<{ customer: WholesaleCustomer; serialNumber: string }>;
-  setCustomerAccessStatus: (customerId: string, status: 'active' | 'inactive') => Promise<void>;
+  setCustomerAccessStatus: (
+    customerId: string,
+    status: 'active' | 'inactive' | 'suspended',
+    approvalStatus?: 'approved' | 'pending' | 'rejected'
+  ) => Promise<void>;
+  approveCustomer: (customerId: string, category?: CustomerCategory) => Promise<{ success: boolean; error?: string }>;
+  rejectCustomer: (customerId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
+  suspendCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
+  reactivateCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
+  archiveCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
+  unarchiveCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
+  detectBackupCollisions: (backupData: any) => Promise<{
+    totalCollisions: number;
+    storeCollisions: Record<string, { count: number; collidingIds: string[] }>;
+  }>;
+  consolidateDesignatedPosCounter: () => Promise<BillingCounter>;
   updateCbfAmounts: (amounts: { C?: number | null; B?: number | null; F?: number | null }) => Promise<AppSettings>;
   getCbfAmounts: () => Promise<{ C: number | null; B: number | null; F: number | null }>;
 
   saveSupplier: (supplier: WholesaleSupplier) => Promise<{ success: boolean; error?: string }>;
   deleteSupplier: (id: string) => Promise<{ success: boolean; error?: string }>;
+  recordSupplierPayment: (
+    payment: Omit<SupplierPaymentRecord, 'id' | 'createdAt'>
+  ) => Promise<{ success: boolean; payment?: SupplierPaymentRecord; error?: string }>;
+  recordCustomerAdvance: (
+    advance: Omit<CustomerAdvanceRecord, 'id' | 'createdAt' | 'status' | 'allocatedAmount' | 'remainingAmount' | 'allocatedInvoices'>
+  ) => Promise<{ success: boolean; advance?: CustomerAdvanceRecord; error?: string }>;
+  allocateCustomerAdvance: (
+    advanceId: string,
+    invoiceNumber: string,
+    amountToAllocate: number
+  ) => Promise<{ success: boolean; error?: string }>;
   saveExpense: (expense: WholesaleExpense) => Promise<{ success: boolean; error?: string }>;
   deleteExpense: (id: string) => Promise<{ success: boolean; error?: string }>;
   saveCategory: (category: WholesaleCategory) => Promise<{ success: boolean; error?: string }>;
@@ -133,7 +184,18 @@ interface ClothingWholesaleContextType {
 
   // Backup & Restore
   exportJsonBackup: () => Promise<void>;
-  restoreJsonBackup: (jsonContent: string) => Promise<{ success: boolean; error?: string }>;
+  validateBackupData: (backupData: any) => BackupValidationResult;
+  restoreJsonBackup: (
+    jsonContent: string,
+    options?: RestoreBackupOptions
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    isLegacyOrPartial?: boolean;
+    missingStores?: string[];
+    restoredStores?: string[];
+    preservedStores?: string[];
+  }>;
   exportProductsCsv: () => void;
   exportSalesCsv: () => void;
   exportInventoryCsv: () => void;
@@ -160,6 +222,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [customers, setCustomers] = useState<WholesaleCustomer[]>([]);
   const [suppliers, setSuppliers] = useState<WholesaleSupplier[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPaymentRecord[]>([]);
+  const [customerAdvances, setCustomerAdvances] = useState<CustomerAdvanceRecord[]>([]);
   const [expenses, setExpenses] = useState<WholesaleExpense[]>([]);
   const [categories, setCategories] = useState<WholesaleCategory[]>([]);
   const [serialUsers, setSerialUsers] = useState<SerialUserAccount[]>([]);
@@ -194,7 +258,7 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       await clothingDb.seedAdditionalModulesIfEmpty();
 
       // 2. Load all records from IndexedDB
-      const [prods, sls, purs, movs, stgs, custs, supps, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
+      const [prods, sls, purs, movs, stgs, custs, supps, sPays, cAdvs, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
         clothingDb.getAllProducts(),
         clothingDb.getAllSales(),
         clothingDb.getAllPurchases(),
@@ -202,6 +266,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         clothingDb.getSettings(),
         clothingDb.getAllCustomers(),
         clothingDb.getAllSuppliers(),
+        clothingDb.getAllSupplierPayments(),
+        clothingDb.getAllCustomerAdvances(),
         clothingDb.getAllExpenses(),
         clothingDb.getAllCategories(),
         clothingDb.getAllSerialUsers(),
@@ -216,6 +282,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       setSettings(stgs);
       setCustomers(custs);
       setSuppliers(supps);
+      setSupplierPayments(sPays);
+      setCustomerAdvances(cAdvs);
       setExpenses(exps);
       setCategories(cats);
       setSerialUsers(sUsers);
@@ -235,13 +303,9 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     }
   }, []);
 
-  useEffect(() => {
-    initDatabase();
-  }, [initDatabase]);
-
-  const refreshAllData = async () => {
+  const refreshAllData = useCallback(async () => {
     try {
-      const [prods, sls, purs, movs, stgs, custs, supps, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
+      const [prods, sls, purs, movs, stgs, custs, supps, sPays, cAdvs, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
         clothingDb.getAllProducts(),
         clothingDb.getAllSales(),
         clothingDb.getAllPurchases(),
@@ -249,6 +313,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         clothingDb.getSettings(),
         clothingDb.getAllCustomers(),
         clothingDb.getAllSuppliers(),
+        clothingDb.getAllSupplierPayments(),
+        clothingDb.getAllCustomerAdvances(),
         clothingDb.getAllExpenses(),
         clothingDb.getAllCategories(),
         clothingDb.getAllSerialUsers(),
@@ -262,6 +328,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       setSettings(stgs);
       setCustomers(custs);
       setSuppliers(supps);
+      setSupplierPayments(sPays);
+      setCustomerAdvances(cAdvs);
       setExpenses(exps);
       setCategories(cats);
       setSerialUsers(sUsers);
@@ -270,7 +338,39 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     } catch (err) {
       console.error('Failed to refresh data from IndexedDB:', err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    initDatabase();
+
+    const handleDbUpdated = () => {
+      refreshAllData();
+    };
+    window.addEventListener('clothing_db_updated', handleDbUpdated);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        bc = new BroadcastChannel('clothing_db_channel');
+        bc.onmessage = () => {
+          refreshAllData();
+        };
+      }
+    } catch {
+      // BroadcastChannel unavailable
+    }
+
+    // Live Heartbeat auto-sync every 3 seconds for instant Admin Dashboard & Storefront updates
+    const syncInterval = setInterval(() => {
+      refreshAllData();
+    }, 3000);
+
+    return () => {
+      window.removeEventListener('clothing_db_updated', handleDbUpdated);
+      bc?.close();
+      clearInterval(syncInterval);
+    };
+  }, [initDatabase, refreshAllData]);
 
   // Products
   const saveProduct = async (product: ClothingProduct) => {
@@ -335,6 +435,24 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     return res;
   };
 
+  // Confirmed Bill Payment Recording
+  const recordBillPayment = async (
+    saleId: string,
+    paymentData: {
+      amount: number;
+      paymentMethod: string;
+      reference: string;
+      notes?: string;
+      staffName?: string;
+    }
+  ) => {
+    const res = await clothingDb.recordBillPayment(saleId, paymentData);
+    if (res.success) {
+      await refreshAllData();
+    }
+    return res;
+  };
+
   // Settings
   const updateSettings = async (newSettings: Partial<AppSettings>) => {
     const updated: AppSettings = { ...settings, ...newSettings };
@@ -348,8 +466,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       setIsAppLocked(false);
       return true;
     }
-    const enteredHash = await hashPin(pin);
-    if (enteredHash === settings.ownerPinHash) {
+    const isValid = await clothingDb.verifyOwnerPin(pin);
+    if (isValid) {
       setIsAppLocked(false);
       return true;
     }
@@ -357,12 +475,15 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   };
 
   const setOwnerPin = async (pin: string) => {
-    const pinHash = await hashPin(pin);
-    await updateSettings({ ownerPinHash: pinHash });
+    await clothingDb.setOwnerPin(pin);
+    const updated = await clothingDb.getSettings();
+    setSettings(updated);
   };
 
   const removeOwnerPin = async () => {
-    await updateSettings({ ownerPinHash: undefined });
+    await clothingDb.removeOwnerPin();
+    const updated = await clothingDb.getSettings();
+    setSettings(updated);
     setIsAppLocked(false);
   };
 
@@ -385,10 +506,13 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   };
 
   // Restore from JSON Backup
-  const restoreJsonBackup = async (jsonContent: string) => {
+  const restoreJsonBackup = async (
+    jsonContent: string,
+    options?: RestoreBackupOptions
+  ) => {
     try {
       const parsed = JSON.parse(jsonContent);
-      const res = await clothingDb.restoreFullBackup(parsed);
+      const res = await clothingDb.restoreFullBackup(parsed, options);
       if (res.success) {
         await refreshAllData();
       }
@@ -554,6 +678,10 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     businessName?: string;
     city?: string;
     address?: string;
+    customPassword?: string;
+    fourDigitCode?: string;
+    status?: 'active' | 'inactive';
+    approvalStatus?: 'approved' | 'pending' | 'rejected';
   }) => {
     const result = await clothingDb.createCustomerWithSerial(data);
     const [updatedCusts, updatedUsers] = await Promise.all([
@@ -565,14 +693,107 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     return result;
   };
 
-  const setCustomerAccessStatus = async (customerId: string, status: 'active' | 'inactive') => {
-    await clothingDb.setCustomerAccessStatus(customerId, status);
+  const setCustomerAccessStatus = async (
+    customerId: string,
+    status: 'active' | 'inactive' | 'suspended',
+    approvalStatus?: 'approved' | 'pending' | 'rejected'
+  ) => {
+    await clothingDb.setCustomerAccessStatus(customerId, status, approvalStatus);
     const [updatedCusts, updatedUsers] = await Promise.all([
       clothingDb.getAllCustomers(),
       clothingDb.getAllSerialUsers(),
     ]);
     setCustomers(updatedCusts);
     setSerialUsers(updatedUsers);
+  };
+
+  const approveCustomer = async (customerId: string, category?: CustomerCategory) => {
+    const res = await clothingDb.approveCustomer(customerId, category);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const rejectCustomer = async (customerId: string, reason?: string) => {
+    const res = await clothingDb.rejectCustomer(customerId, reason);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const suspendCustomer = async (customerId: string) => {
+    const res = await clothingDb.suspendCustomer(customerId);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const reactivateCustomer = async (customerId: string) => {
+    const res = await clothingDb.reactivateCustomer(customerId);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const archiveCustomer = async (customerId: string) => {
+    const res = await clothingDb.archiveCustomer(customerId);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const unarchiveCustomer = async (customerId: string) => {
+    const res = await clothingDb.unarchiveCustomer(customerId);
+    if (res.success) {
+      const [updatedCusts, updatedUsers] = await Promise.all([
+        clothingDb.getAllCustomers(),
+        clothingDb.getAllSerialUsers(),
+      ]);
+      setCustomers(updatedCusts);
+      setSerialUsers(updatedUsers);
+    }
+    return res;
+  };
+
+  const detectBackupCollisions = async (backupData: any) => {
+    return clothingDb.detectBackupCollisions(backupData);
+  };
+
+  const consolidateDesignatedPosCounter = async () => {
+    const mainCounter = await clothingDb.consolidateDesignatedPosCounter();
+    const updated = await clothingDb.getAllBillingCounters();
+    setBillingCounters(updated);
+    return mainCounter;
   };
 
   const updateCbfAmounts = async (amounts: { C?: number | null; B?: number | null; F?: number | null }) => {
@@ -691,6 +912,46 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     }
   };
 
+  // Supplier Payments (A/P)
+  const recordSupplierPayment = async (
+    payment: Omit<SupplierPaymentRecord, 'id' | 'createdAt'>
+  ) => {
+    const res = await clothingDb.recordSupplierPayment(payment);
+    if (res.success) {
+      await refreshAllData();
+    }
+    return res;
+  };
+
+  // Customer Advances
+  const recordCustomerAdvance = async (
+    advance: Omit<CustomerAdvanceRecord, 'id' | 'createdAt' | 'status' | 'allocatedAmount' | 'remainingAmount' | 'allocatedInvoices'>
+  ) => {
+    const res = await clothingDb.recordCustomerAdvance(advance);
+    if (res.success) {
+      await refreshAllData();
+    }
+    return res;
+  };
+
+  const allocateCustomerAdvance = async (
+    advanceId: string,
+    invoiceNumber: string,
+    amountToAllocate: number
+  ) => {
+    const matchedSale = sales.find((s) => s.invoiceNumber === invoiceNumber);
+    const invoiceId = matchedSale ? matchedSale.id : invoiceNumber;
+    const res = await clothingDb.allocateCustomerAdvance(advanceId, invoiceId, invoiceNumber, amountToAllocate);
+    if (res.success) {
+      await refreshAllData();
+    }
+    return res;
+  };
+
+  const validateBackupData = (backupData: any) => {
+    return clothingDb.validateBackupData(backupData);
+  };
+
   // Memoized Business Metrics (prevents duplicate calculations across tabs)
   const metrics = useMemo<BusinessMetrics>(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -740,6 +1001,35 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     const todayGrossProfit = todaySalesTotal - todaySalesCogs;
     const todayNetProfit = todayGrossProfit - todayExpensesTotal;
 
+    // Supplier Payables
+    let totalSupplierPayable = 0;
+    for (const sup of suppliers) {
+      const payable = (Number(sup.openingBalanceNpr) || 0) + (Number(sup.totalPurchasedNpr) || 0) - (Number(sup.totalPaidNpr) || 0);
+      if (payable > 0) totalSupplierPayable += payable;
+    }
+
+    // Customer Advances
+    let totalCustomerAdvances = 0;
+    for (const adv of customerAdvances) {
+      if (adv.status !== 'refunded') {
+        totalCustomerAdvances += Number(adv.remainingAmount) || 0;
+      }
+    }
+
+    // Today cash collected
+    let todayCashCollected = 0;
+    for (const s of sales) {
+      if (s.status === 'completed' && s.timestamp.slice(0, 10) === todayStr) {
+        const paid = s.paymentStatus === 'paid' ? (Number(s.grandTotal) || 0) : (Number(s.amountPaid) || 0);
+        todayCashCollected += paid;
+      }
+    }
+    for (const adv of customerAdvances) {
+      if (adv.createdAt?.slice(0, 10) === todayStr && adv.status !== 'refunded') {
+        todayCashCollected += Number(adv.amount) || 0;
+      }
+    }
+
     return {
       totalInventoryPieces: totalPieces,
       totalInventoryCostValuation: costValuation,
@@ -750,8 +1040,11 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       todayExpensesTotal,
       todayGrossProfit,
       todayNetProfit,
+      totalSupplierPayable,
+      totalCustomerAdvances,
+      todayCashCollected,
     };
-  }, [products, sales, expenses, settings.defaultLowStockThreshold]);
+  }, [products, sales, expenses, suppliers, customerAdvances, settings.defaultLowStockThreshold]);
 
   return (
     <ClothingWholesaleContext.Provider
@@ -765,6 +1058,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         stockMovements,
         customers,
         suppliers,
+        supplierPayments,
+        customerAdvances,
         expenses,
         categories,
         serialUsers,
@@ -779,10 +1074,19 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         recordPurchase,
         processCashSale,
         reverseSale,
+        recordBillPayment,
         saveCustomer,
         deleteCustomer,
         createCustomerWithSerial,
         setCustomerAccessStatus,
+        approveCustomer,
+        rejectCustomer,
+        suspendCustomer,
+        reactivateCustomer,
+        archiveCustomer,
+        unarchiveCustomer,
+        detectBackupCollisions,
+        consolidateDesignatedPosCounter,
         updateCbfAmounts,
         getCbfAmounts,
         saveCentralOrder,
@@ -791,6 +1095,9 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         saveBillingCounter,
         saveSupplier,
         deleteSupplier,
+        recordSupplierPayment,
+        recordCustomerAdvance,
+        allocateCustomerAdvance,
         saveExpense,
         deleteExpense,
         saveCategory,
@@ -802,6 +1109,7 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         setOwnerPin,
         removeOwnerPin,
         exportJsonBackup,
+        validateBackupData,
         restoreJsonBackup,
         exportProductsCsv,
         exportSalesCsv,

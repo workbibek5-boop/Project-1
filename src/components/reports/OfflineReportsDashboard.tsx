@@ -30,6 +30,9 @@ export const OfflineReportsDashboard: React.FC = () => {
     purchases,
     expenses,
     customers,
+    suppliers,
+    supplierPayments,
+    customerAdvances,
     stockMovements,
     settings,
     exportSalesCsv,
@@ -69,9 +72,67 @@ export const OfflineReportsDashboard: React.FC = () => {
     });
   }, [expenses, dateRangeFilter, todayStr, sevenDaysAgo, monthStart]);
 
-  // Financial aggregates
-  const totalCashSalesNpr = filteredSales.reduce((sum, s) => sum + s.grandTotal, 0);
+  // Filter supplier disbursements
+  const filteredSupplierPayments = useMemo(() => {
+    return (supplierPayments || []).filter((sp) => {
+      if (dateRangeFilter === 'today') return sp.paymentDate.startsWith(todayStr);
+      if (dateRangeFilter === '7days') return sp.paymentDate >= sevenDaysAgo.slice(0, 10);
+      if (dateRangeFilter === 'month') return sp.paymentDate >= monthStart.slice(0, 10);
+      return true;
+    });
+  }, [supplierPayments, dateRangeFilter, todayStr, sevenDaysAgo, monthStart]);
+
+  // Invoiced sales (full value of issued bills)
+  const totalInvoicedSalesNpr = filteredSales.reduce((sum, s) => sum + s.grandTotal, 0);
+
+  // Actual cash collected from sales (excluding uncollected credit)
+  const actualCashReceivedNpr = filteredSales.reduce((sum, s) => {
+    if (s.paymentStatus === 'paid') return sum + s.grandTotal;
+    return sum + (s.amountPaid || 0);
+  }, 0);
+
   const totalExpensesNpr = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+
+  // Supplier cash outflows in period
+  const totalSupplierPaidInPeriodNpr = filteredSupplierPayments.reduce(
+    (sum, sp) => sum + (sp.amount || 0),
+    0
+  );
+
+  // Total outstanding accounts payable (A/P) to mills & suppliers
+  const totalSupplierPayableNpr = (suppliers || []).reduce((sum, sup) => {
+    const opening = Number(sup.openingBalanceNpr) || 0;
+    const purchased = Number(sup.totalPurchasedNpr) || 0;
+    const paid = Number(sup.totalPaidNpr) || 0;
+    return sum + Math.max(0, opening + purchased - paid);
+  }, 0);
+
+  // Total customer advances unallocated
+  const totalCustomerAdvancesNpr = (customerAdvances || []).reduce(
+    (sum, adv) => sum + (adv.remainingAmount ?? (adv.amount - (adv.allocatedAmount || 0))),
+    0
+  );
+
+  // Total outstanding customer accounts receivable (A/R)
+  const totalCustomerReceivablesNpr = customers.reduce((sum, c) => {
+    const cSales = sales.filter(
+      (s) =>
+        s.status === 'completed' &&
+        (s.customerId === c.id ||
+          (c.serialNumber && s.customerSerial === c.serialNumber) ||
+          (s.customerName && s.customerName.toLowerCase() === c.name.toLowerCase()))
+    );
+    const inv = cSales.reduce((acc, s) => acc + s.grandTotal, 0);
+    const paid = cSales.reduce((acc, s) => {
+      if (s.paymentStatus === 'paid') return acc + s.grandTotal;
+      return acc + (s.amountPaid || 0);
+    }, 0);
+    const opening = Number(c.openingBalanceNpr) || 0;
+    const adv = (customerAdvances || [])
+      .filter((a) => a.customerId === c.id || (c.serialNumber && a.customerSerial === c.serialNumber))
+      .reduce((acc, a) => acc + (a.remainingAmount ?? (a.amount - (a.allocatedAmount || 0))), 0);
+    return sum + Math.max(0, opening + inv - paid - adv);
+  }, 0);
 
   // Total cost of goods sold (COGS)
   let totalCogsNpr = 0;
@@ -81,9 +142,9 @@ export const OfflineReportsDashboard: React.FC = () => {
     });
   });
 
-  const estimatedGrossProfitNpr = totalCashSalesNpr - totalCogsNpr;
+  const estimatedGrossProfitNpr = totalInvoicedSalesNpr - totalCogsNpr;
   const grossProfitMarginPercent =
-    totalCashSalesNpr > 0 ? Math.round((estimatedGrossProfitNpr / totalCashSalesNpr) * 100) : 0;
+    totalInvoicedSalesNpr > 0 ? Math.round((estimatedGrossProfitNpr / totalInvoicedSalesNpr) * 100) : 0;
   const estimatedNetProfitNpr = estimatedGrossProfitNpr - totalExpensesNpr;
 
   // Inventory Totals
@@ -261,16 +322,24 @@ export const OfflineReportsDashboard: React.FC = () => {
         <div className="space-y-6">
           {/* KPI Stat Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Cash Sales Total */}
+            {/* Invoiced Sales & Cash Collected */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-              <span className="text-xs font-medium text-slate-500 block">
-                Cash Sales Revenue ({dateRangeFilter})
-              </span>
+              <div className="flex justify-between items-start">
+                <span className="text-xs font-medium text-slate-500 block">
+                  Invoiced Sales ({dateRangeFilter})
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-mono">
+                  {filteredSales.length} bills
+                </span>
+              </div>
               <span className="text-2xl font-bold font-mono text-slate-900 mt-2 block tabular-nums">
-                {formatNpr(totalCashSalesNpr)}
+                {formatNpr(totalInvoicedSalesNpr)}
               </span>
-              <span className="text-[11px] text-emerald-700 font-medium mt-1 block">
-                {filteredSales.length} completed cash invoice(s)
+              <div className="text-[11px] text-emerald-700 font-semibold mt-1">
+                Cash Collected: <span className="font-mono">{formatNpr(actualCashReceivedNpr)}</span>
+              </div>
+              <span className="text-[10px] text-slate-400 mt-0.5 block">
+                Excludes uncollected credit / partial dues
               </span>
             </div>
 
@@ -281,14 +350,14 @@ export const OfflineReportsDashboard: React.FC = () => {
                   Estimated Gross Profit
                 </span>
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">
-                  ~{grossProfitMarginPercent}%
+                  ~{grossProfitMarginPercent}% margin
                 </span>
               </div>
               <span className="text-2xl font-bold font-mono text-emerald-700 mt-2 block tabular-nums">
                 {formatNpr(estimatedGrossProfitNpr)}
               </span>
               <span className="text-[10px] text-slate-400 mt-1 block">
-                Revenue minus purchase cost of goods sold
+                Invoiced revenue minus purchase cost of goods sold
               </span>
             </div>
 
@@ -316,8 +385,55 @@ export const OfflineReportsDashboard: React.FC = () => {
                 {formatNpr(estimatedNetProfitNpr)}
               </span>
               <span className="text-[10px] text-slate-400 mt-1 block">
-                Gross profit minus all recorded cash expenses
+                Gross profit minus all recorded operating expenses
               </span>
+            </div>
+          </div>
+
+          {/* Working Capital & Credit Balances (Receivables & Payables) */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Working Capital & Credit Ledger Balances</h3>
+                <p className="text-xs text-slate-500">Live reconciliation of wholesale customer credit and supplier liabilities</p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 bg-slate-50 px-2 py-1 rounded border border-slate-200">
+                Authoritative Local Ledger
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+              <div className="bg-rose-50/70 p-3.5 rounded-xl border border-rose-200">
+                <span className="text-[10px] font-bold text-rose-700 uppercase tracking-wider block">Customer Receivables (A/R)</span>
+                <span className="text-lg font-bold font-mono text-rose-950 mt-1 block">
+                  {formatNpr(totalCustomerReceivablesNpr)}
+                </span>
+                <span className="text-[10px] text-rose-600 mt-0.5 block">Net balance owed by buyers</span>
+              </div>
+
+              <div className="bg-blue-50/70 p-3.5 rounded-xl border border-blue-200">
+                <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider block">Unallocated Customer Advances</span>
+                <span className="text-lg font-bold font-mono text-blue-950 mt-1 block">
+                  {formatNpr(totalCustomerAdvancesNpr)}
+                </span>
+                <span className="text-[10px] text-blue-600 mt-0.5 block">Deposits waiting invoice allocation</span>
+              </div>
+
+              <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200">
+                <span className="text-[10px] font-bold text-amber-700 uppercase tracking-wider block">Supplier Payables (A/P)</span>
+                <span className="text-lg font-bold font-mono text-amber-950 mt-1 block">
+                  {formatNpr(totalSupplierPayableNpr)}
+                </span>
+                <span className="text-[10px] text-amber-700 mt-0.5 block">Total liability to garment mills</span>
+              </div>
+
+              <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200">
+                <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">Supplier Outflows ({dateRangeFilter})</span>
+                <span className="text-lg font-bold font-mono text-emerald-950 mt-1 block">
+                  {formatNpr(totalSupplierPaidInPeriodNpr)}
+                </span>
+                <span className="text-[10px] text-emerald-600 mt-0.5 block">Disbursed to suppliers</span>
+              </div>
             </div>
           </div>
 

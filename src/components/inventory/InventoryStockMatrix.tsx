@@ -21,6 +21,9 @@ import {
   Sliders,
   TrendingDown,
   TrendingUp,
+  Copy,
+  Check,
+  ShoppingCart,
 } from 'lucide-react';
 
 interface FlatVariantRow {
@@ -64,6 +67,10 @@ export const InventoryStockMatrix: React.FC = () => {
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Suggested Reorder Modal State
+  const [isReorderModalOpen, setIsReorderModalOpen] = useState(false);
+  const [copiedReorder, setCopiedReorder] = useState(false);
+
   const threshold = settings.defaultLowStockThreshold || 15;
 
   // Flatten all products into individual variant rows
@@ -90,6 +97,11 @@ export const InventoryStockMatrix: React.FC = () => {
     }
     return list;
   }, [products, threshold]);
+
+  // Low stock variants needing replenishment
+  const lowStockVariants = useMemo(() => {
+    return allVariants.filter((v) => v.stock <= v.lowStockAlert);
+  }, [allVariants]);
 
   // Categories list
   const categoriesList = useMemo(() => {
@@ -219,25 +231,37 @@ export const InventoryStockMatrix: React.FC = () => {
           </p>
         </div>
 
-        {/* Tab Toggle */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start sm:self-auto">
-          <button
-            onClick={() => setActiveTab('matrix')}
-            className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-colors ${
-              activeTab === 'matrix' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Variant Matrix ({allVariants.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('movements')}
-            className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
-              activeTab === 'movements' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>Audit Ledger ({stockMovements.length})</span>
-          </button>
+        {/* Actions & Tab Toggle */}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {lowStockVariants.length > 0 && (
+            <button
+              onClick={() => setIsReorderModalOpen(true)}
+              className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Suggested Reorders ({lowStockVariants.length})</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+            <button
+              onClick={() => setActiveTab('matrix')}
+              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'matrix' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Variant Matrix ({allVariants.length})
+            </button>
+            <button
+              onClick={() => setActiveTab('movements')}
+              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'movements' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Audit Ledger ({stockMovements.length})</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -584,6 +608,160 @@ export const InventoryStockMatrix: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: SUGGESTED REORDER PRIORITIES & REPLENISHMENT PLAN */}
+      {/* ========================================================================= */}
+      {isReorderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-4xl w-full shadow-2xl overflow-hidden my-6">
+            {/* Modal Header */}
+            <div className="p-5 bg-gradient-to-r from-amber-900 to-slate-900 text-white flex items-center justify-between border-b border-amber-800/50">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center border border-white/10">
+                  <AlertTriangle className="w-5 h-5 text-amber-400" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-white">Suggested Replenishment & Reorders</h2>
+                  <p className="text-xs text-amber-200">
+                    Variants currently at or below their low-stock safety threshold ({lowStockVariants.length} variants)
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsReorderModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-amber-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Reorder Summary KPIs */}
+            <div className="p-5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Variants to Order</span>
+                <span className="text-base font-bold font-mono text-slate-900 mt-0.5 block">
+                  {lowStockVariants.length} lines
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Suggested Pcs</span>
+                <span className="text-base font-bold font-mono text-amber-600 mt-0.5 block">
+                  {lowStockVariants.reduce((sum, v) => sum + Math.max(20, (v.lowStockAlert * 2) - v.stock), 0)} pcs
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs col-span-2">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Est. Replenishment Capital</span>
+                <span className="text-base font-black font-mono text-slate-900 mt-0.5 block">
+                  {formatNpr(
+                    lowStockVariants.reduce((sum, v) => {
+                      const qty = Math.max(20, (v.lowStockAlert * 2) - v.stock);
+                      return sum + qty * v.purchaseCost;
+                    }, 0)
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {/* Reorder Table */}
+            <div className="p-5 max-h-[55vh] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-slate-600 font-bold text-[10px] uppercase border-b border-slate-200">
+                  <tr>
+                    <th className="py-2.5 px-3">Product & SKU</th>
+                    <th className="py-2.5 px-2">Size / Color</th>
+                    <th className="py-2.5 px-2 text-center">Current Stock</th>
+                    <th className="py-2.5 px-2 text-center">Threshold</th>
+                    <th className="py-2.5 px-2 text-center">Suggested Reorder</th>
+                    <th className="py-2.5 px-3 text-right">Est. Cost</th>
+                    <th className="py-2.5 px-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {lowStockVariants.map((v) => {
+                    const suggestedQty = Math.max(20, (v.lowStockAlert * 2) - v.stock);
+                    const estCost = suggestedQty * v.purchaseCost;
+                    return (
+                      <tr key={v.variantId} className="hover:bg-slate-50">
+                        <td className="py-2 px-3">
+                          <div className="font-sans font-bold text-slate-900">{v.productName}</div>
+                          <div className="text-[10px] text-slate-400">{v.sku}</div>
+                        </td>
+                        <td className="py-2 px-2 font-sans">
+                          <span className="font-semibold text-slate-800">{v.size}</span> / <span className="text-slate-500">{v.color}</span>
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                            v.stock <= 0 ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {v.stock} {v.unit}
+                          </span>
+                        </td>
+                        <td className="py-2 px-2 text-center text-slate-500 text-xs">
+                          {v.lowStockAlert} {v.unit}
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          <span className="px-2 py-0.5 rounded font-bold bg-blue-100 text-blue-900 text-xs">
+                            +{suggestedQty} {v.unit}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold text-slate-900">
+                          {formatNpr(estCost)}
+                        </td>
+                        <td className="py-2 px-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsReorderModalOpen(false);
+                              handleOpenAdjust(v);
+                            }}
+                            className="text-[11px] font-sans font-bold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                          >
+                            Adjust
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const lines = [
+                    `VANGUARD WHOLESALE - REPLENISHMENT REORDER LIST (${new Date().toLocaleDateString('en-GB')})`,
+                    '--------------------------------------------------',
+                    ...lowStockVariants.map((v) => {
+                      const suggestedQty = Math.max(20, (v.lowStockAlert * 2) - v.stock);
+                      return `• ${v.productName} [${v.sku}] (${v.size}/${v.color}) -> Current: ${v.stock}, Reorder: ${suggestedQty} pcs`;
+                    }),
+                    '--------------------------------------------------',
+                  ].join('\n');
+                  navigator.clipboard.writeText(lines);
+                  setCopiedReorder(true);
+                  setTimeout(() => setCopiedReorder(false), 2500);
+                }}
+                className="py-2 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                {copiedReorder ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4 text-amber-400" />}
+                <span>{copiedReorder ? 'Reorder List Copied to Clipboard!' : 'Copy Reorder List for Supplier'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsReorderModalOpen(false)}
+                className="py-2 px-4 border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold rounded-xl text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -23,7 +23,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const { language, setLanguage, t, companySettings, currentRole, setCurrentRole, currentCustomer, cart } = useWholesale();
 
-  const totalCartItems = cart.reduce((sum, item) => sum + item.quantityPacks, 0);
+  const totalCartItems = cart.reduce((sum, item) => sum + (item.quantityPieces || item.quantityPacks || 1), 0);
 
   const roleLabels: Record<UserRole, string> = {
     owner: 'Owner',

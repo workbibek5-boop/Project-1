@@ -5,8 +5,9 @@
 
 import React, { useState, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
-import { ClothingProduct, ProductVariant, PurchaseItem, PurchaseRecord } from '../../db/indexedDb';
+import { ClothingProduct, ProductVariant, PurchaseItem, PurchaseRecord, WholesaleSupplier, SupplierPaymentRecord } from '../../db/indexedDb';
 import { Pagination } from '../common/Pagination';
+import { formatNpr } from '../../i18n';
 import {
   Truck,
   Plus,
@@ -18,6 +19,12 @@ import {
   ArrowDownRight,
   TrendingDown,
   Building2,
+  Printer,
+  Receipt,
+  Wallet,
+  CreditCard,
+  Check,
+  X,
 } from 'lucide-react';
 
 export const PurchasesAndStockManager: React.FC = () => {
@@ -25,13 +32,15 @@ export const PurchasesAndStockManager: React.FC = () => {
     products,
     purchases,
     suppliers,
+    supplierPayments,
     stockMovements,
     settings,
     recordPurchase,
+    recordSupplierPayment,
     adjustVariantStock,
   } = useClothingWholesale();
 
-  const [activeTab, setActiveTab] = useState<'purchases' | 'adjustments' | 'ledger'>('purchases');
+  const [activeTab, setActiveTab] = useState<'purchases' | 'supplier_ap' | 'ledger'>('purchases');
 
   // Pagination for purchases
   const [currentPage, setCurrentPage] = useState(1);
@@ -46,6 +55,20 @@ export const PurchasesAndStockManager: React.FC = () => {
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
   const [purchaseNotes, setPurchaseNotes] = useState('');
   const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
+
+  // Supplier Payment Form & Modal State
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [selectedSupplierForPayment, setSelectedSupplierForPayment] = useState<WholesaleSupplier | null>(null);
+  const [supplierPayAmount, setSupplierPayAmount] = useState<number>(0);
+  const [supplierPayMethod, setSupplierPayMethod] = useState<'cash' | 'bank_transfer' | 'cheque' | 'fonepay_qr'>('bank_transfer');
+  const [supplierPayRef, setSupplierPayRef] = useState('');
+  const [supplierPayNotes, setSupplierPayNotes] = useState('');
+  const [supplierPayStaff, setSupplierPayStaff] = useState('Admin Desk');
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const [paymentSuccessMsg, setPaymentSuccessMsg] = useState<string | null>(null);
+
+  // Payment Voucher Print Modal
+  const [selectedVoucherForPrint, setSelectedVoucherForPrint] = useState<SupplierPaymentRecord | null>(null);
 
   // Add Item to Purchase Temp Selection
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
@@ -64,19 +87,125 @@ export const PurchasesAndStockManager: React.FC = () => {
   const selectedProd = products.find((p) => p.id === selectedProdId);
   const adjustProd = products.find((p) => p.id === adjustProdId);
 
+  // Accounts Payable ledger calculations per supplier
+  const supplierLedgerList = useMemo(() => {
+    return suppliers.map((sup) => {
+      const opening = Number(sup.openingBalanceNpr) || 0;
+      // Inward purchases from this supplier
+      const totalPurchased = purchases
+        .filter((p) => p.supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase())
+        .reduce((sum, p) => sum + p.totalCost, 0);
+      // Payments made to this supplier
+      const totalPaid = supplierPayments
+        .filter(
+          (sp) =>
+            sp.supplierId === sup.id ||
+            sp.supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase()
+        )
+        .reduce((sum, sp) => sum + sp.amount, 0);
+
+      const netBalanceDue = opening + totalPurchased - totalPaid;
+
+      return {
+        supplier: sup,
+        opening,
+        totalPurchased,
+        totalPaid,
+        netBalanceDue,
+      };
+    });
+  }, [suppliers, purchases, supplierPayments]);
+
+  const totalApPayableNpr = useMemo(() => {
+    return supplierLedgerList.reduce((sum, s) => sum + Math.max(0, s.netBalanceDue), 0);
+  }, [supplierLedgerList]);
+
+  const totalPurchasesVolumeNpr = useMemo(() => {
+    return purchases.reduce((sum, p) => sum + p.totalCost, 0);
+  }, [purchases]);
+
+  const totalSupplierPaymentsOutflowNpr = useMemo(() => {
+    return supplierPayments.reduce((sum, sp) => sum + sp.amount, 0);
+  }, [supplierPayments]);
+
+  const handleOpenSupplierPayment = (sup: WholesaleSupplier, suggestedAmount?: number) => {
+    const entry = supplierLedgerList.find((item) => item.supplier.id === sup.id);
+    const balance = entry ? Math.max(0, entry.netBalanceDue) : 0;
+    setSelectedSupplierForPayment(sup);
+    setSupplierPayAmount(suggestedAmount !== undefined ? suggestedAmount : balance);
+    setSupplierPayMethod('bank_transfer');
+    setSupplierPayRef('');
+    setSupplierPayNotes('');
+    setSupplierPayStaff('Admin Desk');
+    setPaymentSuccessMsg(null);
+    setShowPaymentModal(true);
+  };
+
+  const handleConfirmSupplierPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSupplierForPayment) return;
+    if (supplierPayAmount <= 0) {
+      alert('Payment amount must be greater than NPR 0.');
+      return;
+    }
+    if (!supplierPayRef.trim()) {
+      alert('Reference / Cheque Number is mandatory for supplier payment vouchers.');
+      return;
+    }
+
+    setIsSubmittingPayment(true);
+    const res = await recordSupplierPayment({
+      supplierId: selectedSupplierForPayment.id,
+      supplierName: selectedSupplierForPayment.name,
+      amount: supplierPayAmount,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMethod: supplierPayMethod,
+      reference: supplierPayRef.trim(),
+      notes: supplierPayNotes.trim() || undefined,
+      staffName: supplierPayStaff.trim() || 'Admin Desk',
+    });
+
+    setIsSubmittingPayment(false);
+    if (res.success && res.payment) {
+      setPaymentSuccessMsg(`Payment of ${formatNpr(supplierPayAmount)} recorded successfully!`);
+      setSelectedVoucherForPrint(res.payment);
+      setTimeout(() => {
+        setShowPaymentModal(false);
+        setPaymentSuccessMsg(null);
+      }, 1200);
+    } else {
+      alert(res.error || 'Failed to record supplier payment.');
+    }
+  };
+
   const handleAddItemToPurchase = () => {
-    if (!selectedProd) return;
-    const variant = selectedProd.variants.find((v) => v.id === selectedVarId) || selectedProd.variants[0];
-    if (!variant) return;
+    if (!selectedProd) {
+      alert('Please select a garment.');
+      return;
+    }
+    if (inboundQty <= 0) {
+      alert('Quantity must be at least 1.');
+      return;
+    }
+
+    const hasVariants = Boolean(selectedProd.variants && selectedProd.variants.length > 0);
+    const variant = hasVariants
+      ? selectedProd.variants.find((v) => v.id === selectedVarId) || selectedProd.variants[0]
+      : null;
+
+    const variantId = variant?.id || `var-${selectedProd.id}-std`;
+    const sku = variant?.sku || selectedProd.sku || 'SKU-STD';
+    const size = variant?.size || 'Free Size';
+    const color = variant?.color || 'Standard';
 
     const lineTotal = inboundCost * inboundQty;
     const newItem: PurchaseItem = {
       productId: selectedProd.id,
-      variantId: variant.id,
+      variantId,
       productName: selectedProd.name,
-      sku: variant.sku,
-      size: variant.size,
-      color: variant.color,
+      sku,
+      size,
+      color,
       quantity: inboundQty,
       unitCost: inboundCost,
       lineTotal,
@@ -175,18 +304,32 @@ export const PurchasesAndStockManager: React.FC = () => {
       </div>
 
       {/* Sub Tabs */}
-      <div className="flex gap-2 border-b border-slate-200 text-xs font-semibold">
+      <div className="flex gap-2 border-b border-slate-200 text-xs font-semibold overflow-x-auto">
         <button
           onClick={() => setActiveTab('purchases')}
-          className={`pb-2.5 px-3 border-b-2 transition-colors ${
+          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap ${
             activeTab === 'purchases' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
           }`}
         >
           Purchase Records ({purchases.length})
         </button>
         <button
+          onClick={() => setActiveTab('supplier_ap')}
+          className={`pb-2.5 px-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'supplier_ap' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5 text-amber-500" />
+          <span>Supplier Accounts Payable (A/P) ({suppliers.length})</span>
+          {totalApPayableNpr > 0 && (
+            <span className="ml-1 text-[10px] bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded-full font-mono">
+              Due: {formatNpr(totalApPayableNpr)}
+            </span>
+          )}
+        </button>
+        <button
           onClick={() => setActiveTab('ledger')}
-          className={`pb-2.5 px-3 border-b-2 transition-colors ${
+          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap ${
             activeTab === 'ledger' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
           }`}
         >
@@ -245,6 +388,180 @@ export const PurchasesAndStockManager: React.FC = () => {
             onPageChange={setCurrentPage}
             onItemsPerPageChange={setItemsPerPage}
           />
+        </div>
+      )}
+
+      {/* Supplier Accounts Payable (A/P) Ledger View */}
+      {activeTab === 'supplier_ap' && (
+        <div className="space-y-6">
+          {/* AP Metric Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+              <span className="text-xs font-semibold text-slate-500">Total Inward Purchases</span>
+              <div className="text-xl font-bold font-mono text-slate-900 mt-1">
+                {formatNpr(totalPurchasesVolumeNpr)}
+              </div>
+              <span className="text-[10px] text-slate-400 mt-0.5 block">Recorded mill stock receipts</span>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+              <span className="text-xs font-semibold text-slate-500">Total Payments to Suppliers</span>
+              <div className="text-xl font-bold font-mono text-emerald-700 mt-1">
+                {formatNpr(totalSupplierPaymentsOutflowNpr)}
+              </div>
+              <span className="text-[10px] text-slate-400 mt-0.5 block">Bank transfers, cheques & cash</span>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+              <span className="text-xs font-semibold text-slate-500">Outstanding Accounts Payable</span>
+              <div className={`text-xl font-bold font-mono mt-1 ${totalApPayableNpr > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+                {formatNpr(totalApPayableNpr)}
+              </div>
+              <span className="text-[10px] text-slate-400 mt-0.5 block">Net amount due to fabric & garment mills</span>
+            </div>
+          </div>
+
+          {/* Suppliers Table */}
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Registered Mill & Fabric Suppliers ({suppliers.length})</h2>
+                <p className="text-xs text-slate-500">Individual ledger, purchases volume, payments made, and current balance due.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (suppliers.length > 0) handleOpenSupplierPayment(suppliers[0]);
+                }}
+                className="px-3.5 py-1.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-400" />
+                <span>Record Supplier Payment</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase">
+                    <th className="py-3 px-4">Supplier Name</th>
+                    <th className="py-3 px-4">Category & Location</th>
+                    <th className="py-3 px-4 text-right">Opening Bal</th>
+                    <th className="py-3 px-4 text-right">Total Purchases</th>
+                    <th className="py-3 px-4 text-right">Total Paid</th>
+                    <th className="py-3 px-4 text-right">Net Payable Due</th>
+                    <th className="py-3 px-4 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {supplierLedgerList.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No suppliers registered yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    supplierLedgerList.map((row) => (
+                      <tr key={row.supplier.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{row.supplier.name}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">{row.supplier.phone} · {row.supplier.contactPerson}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium text-[10px]">
+                            {row.supplier.category || 'Garment Mill'}
+                          </span>
+                          <span className="text-slate-500 block text-[11px] mt-0.5">{row.supplier.city}</span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-600">
+                          {formatNpr(row.opening)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-medium text-slate-900">
+                          {formatNpr(row.totalPurchased)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-emerald-700 font-medium">
+                          {formatNpr(row.totalPaid)}
+                        </td>
+                        <td className={`py-3 px-4 text-right font-mono font-bold ${row.netBalanceDue > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+                          {formatNpr(Math.max(0, row.netBalanceDue))}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSupplierPayment(row.supplier)}
+                              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-bold text-[11px] transition-colors cursor-pointer"
+                            >
+                              Pay Supplier
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Supplier Payment Vouchers Log */}
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 bg-slate-50/50">
+              <h2 className="text-sm font-bold text-slate-900">Supplier Payment Vouchers ({supplierPayments.length})</h2>
+              <p className="text-xs text-slate-500">Official payment disbursements, reference numbers, and printable payment receipts.</p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase">
+                    <th className="py-3 px-4">Voucher ID</th>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Supplier</th>
+                    <th className="py-3 px-4">Method & Reference</th>
+                    <th className="py-3 px-4 text-right">Amount Paid</th>
+                    <th className="py-3 px-4">Staff</th>
+                    <th className="py-3 px-4 text-center">Receipt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {supplierPayments.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No supplier payments recorded yet. Click "Record Supplier Payment" above to record a disbursement.
+                      </td>
+                    </tr>
+                  ) : (
+                    supplierPayments.map((sp) => (
+                      <tr key={sp.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900">{sp.id.slice(0, 14)}</td>
+                        <td className="py-3 px-4 font-mono text-slate-600">{sp.paymentDate}</td>
+                        <td className="py-3 px-4 font-semibold text-slate-900">{sp.supplierName}</td>
+                        <td className="py-3 px-4">
+                          <span className="capitalize font-semibold text-slate-800">{sp.paymentMethod.replace('_', ' ')}</span>
+                          <span className="block font-mono text-slate-500 text-[10px]">Ref: {sp.reference}</span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                          {formatNpr(sp.amount)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">{sp.staffName || 'Admin'}</td>
+                        <td className="py-3 px-4 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedVoucherForPrint(sp)}
+                            className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg font-semibold text-[11px] flex items-center gap-1 mx-auto cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3 text-slate-600" />
+                            <span>Voucher</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -381,9 +698,17 @@ export const PurchasesAndStockManager: React.FC = () => {
                     <select
                       value={selectedProdId}
                       onChange={(e) => {
-                        setSelectedProdId(e.target.value);
-                        const p = products.find((x) => x.id === e.target.value);
-                        if (p) setInboundCost(p.purchaseCost);
+                        const newId = e.target.value;
+                        setSelectedProdId(newId);
+                        const p = products.find((x) => x.id === newId);
+                        if (p) {
+                          setInboundCost(p.purchaseCost || 0);
+                          if (p.variants && p.variants.length > 0) {
+                            setSelectedVarId(p.variants[0].id);
+                          } else {
+                            setSelectedVarId('');
+                          }
+                        }
                       }}
                       className="w-full bg-white border border-slate-300 rounded p-1.5"
                     >
@@ -395,15 +720,21 @@ export const PurchasesAndStockManager: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] text-slate-500">Variant (Size/Color)</label>
-                    <select
-                      value={selectedVarId}
-                      onChange={(e) => setSelectedVarId(e.target.value)}
-                      className="w-full bg-white border border-slate-300 rounded p-1.5 font-bold"
-                    >
-                      {selectedProd?.variants.map((v) => (
-                        <option key={v.id} value={v.id}>{v.size} - {v.color}</option>
-                      ))}
-                    </select>
+                    {selectedProd?.variants && selectedProd.variants.length > 0 ? (
+                      <select
+                        value={selectedVarId}
+                        onChange={(e) => setSelectedVarId(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded p-1.5 font-bold"
+                      >
+                        {selectedProd.variants.map((v) => (
+                          <option key={v.id} value={v.id}>{v.size} - {v.color} (Stock: {v.stock})</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="w-full bg-slate-100 border border-slate-200 rounded p-1.5 text-slate-500 italic text-[11px]">
+                        Standard Item
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -568,6 +899,228 @@ export const PurchasesAndStockManager: React.FC = () => {
                   Save Adjustment
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: RECORD SUPPLIER PAYMENT */}
+      {/* ========================================================================= */}
+      {showPaymentModal && selectedSupplierForPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Wallet className="w-5 h-5 text-amber-500" />
+                  <span>Record Supplier Payment</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Payment to: <strong className="text-slate-900">{selectedSupplierForPayment.name}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPaymentModal(false)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {paymentSuccessMsg && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>{paymentSuccessMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmSupplierPayment} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Payment Amount (NPR) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={supplierPayAmount || ''}
+                  onChange={(e) => setSupplierPayAmount(parseFloat(e.target.value) || 0)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  placeholder="0"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Payment Mode *
+                </label>
+                <select
+                  value={supplierPayMethod}
+                  onChange={(e) => setSupplierPayMethod(e.target.value as any)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                >
+                  <option value="bank_transfer">Bank Transfer (IPS / ConnectIPS / Wire)</option>
+                  <option value="cheque">Bank Account Cheque</option>
+                  <option value="fonepay_qr">Fonepay QR / Digital Merchant</option>
+                  <option value="cash">Petty Cash / Counter Cash</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Reference / Cheque Number / Transaction ID *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={supplierPayRef}
+                  onChange={(e) => setSupplierPayRef(e.target.value)}
+                  placeholder="e.g. CHQ-901248 or TRF-NABIL-8912"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Authorizing Staff / Cashier
+                </label>
+                <input
+                  type="text"
+                  value={supplierPayStaff}
+                  onChange={(e) => setSupplierPayStaff(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Notes / Bill Allocation
+                </label>
+                <textarea
+                  rows={2}
+                  value={supplierPayNotes}
+                  onChange={(e) => setSupplierPayNotes(e.target.value)}
+                  placeholder="e.g. Paid towards cotton fabric lot #412"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 hover:bg-slate-50 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPayment}
+                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl shadow-xs"
+                >
+                  {isSubmittingPayment ? 'Saving...' : 'Confirm Payment & Generate Voucher'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: PRINTABLE PAYMENT VOUCHER */}
+      {/* ========================================================================= */}
+      {selectedVoucherForPrint && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Official Payment Voucher
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedVoucherForPrint(null)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Voucher Sheet for Print */}
+            <div className="border border-slate-300 rounded-xl p-5 space-y-4 bg-slate-50/30 text-xs text-slate-800 font-mono">
+              <div className="text-center border-b border-slate-300 pb-3 font-sans">
+                <h2 className="text-base font-black text-slate-900 tracking-tight">{settings.businessName}</h2>
+                <p className="text-[11px] text-slate-600">{settings.tradingName}</p>
+                <p className="text-[10px] text-slate-500">{settings.address} · Tel: {settings.phone}</p>
+                <p className="text-[10px] text-slate-700 font-bold">PAN / VAT: {settings.panVatNumber}</p>
+                <div className="mt-2 inline-block px-3 py-1 bg-slate-900 text-white text-xs font-bold rounded tracking-wider uppercase">
+                  SUPPLIER PAYMENT VOUCHER / भुक्तानी भौचर
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <span className="text-slate-500">Voucher No: </span>
+                  <strong className="text-slate-900">{selectedVoucherForPrint.id}</strong>
+                </div>
+                <div className="text-right">
+                  <span className="text-slate-500">Date: </span>
+                  <strong className="text-slate-900">{selectedVoucherForPrint.paymentDate}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Paid To (Supplier): </span>
+                  <strong className="text-slate-900 block text-xs">{selectedVoucherForPrint.supplierName}</strong>
+                </div>
+                <div className="text-right">
+                  <span className="text-slate-500">Mode: </span>
+                  <strong className="capitalize text-slate-900">{selectedVoucherForPrint.paymentMethod.replace('_', ' ')}</strong>
+                </div>
+              </div>
+
+              <div className="bg-white p-3 rounded-lg border border-slate-200 space-y-1.5">
+                <div className="flex justify-between text-sm font-bold text-slate-900">
+                  <span>Amount Paid:</span>
+                  <span className="text-emerald-700">{formatNpr(selectedVoucherForPrint.amount)}</span>
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  <span>Reference / Cheque: </span>
+                  <strong>{selectedVoucherForPrint.reference}</strong>
+                </div>
+                {selectedVoucherForPrint.notes && (
+                  <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                    <span>Notes: </span>
+                    <span>{selectedVoucherForPrint.notes}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-6 pt-6 text-[10px] text-center font-sans">
+                <div className="border-t border-slate-400 pt-1 text-slate-600">
+                  Receiver's Signature & Stamp
+                </div>
+                <div className="border-t border-slate-400 pt-1 text-slate-600">
+                  Authorized Signatory ({selectedVoucherForPrint.staffName || 'Admin Desk'})
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 flex items-center gap-1.5"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Voucher</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedVoucherForPrint(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

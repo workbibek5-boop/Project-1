@@ -5,8 +5,9 @@
 
 import React from 'react';
 import { useWholesale } from '../../context/WholesaleContext';
+import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
 import { formatNpr } from '../../i18n';
-import { Package, Shield, Truck, FileText, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { Package, Shield, Truck, FileText, ArrowRight, CheckCircle2, Factory } from 'lucide-react';
 
 interface HeroAndFeaturesProps {
   onExploreCatalogue: () => void;
@@ -18,6 +19,10 @@ export const HeroAndFeatures: React.FC<HeroAndFeaturesProps> = ({
   onOpenRegister,
 }) => {
   const { companySettings, t, products, currentCustomer } = useWholesale();
+  const { settings } = useClothingWholesale();
+
+  const businessName = settings.tradingName || settings.businessName || 'Himalayan Garment Wholesale';
+  const manufacturerName = settings.manufacturerName || 'Himalayan Textile Mills';
 
   return (
     <div className="space-y-16 py-6">
@@ -36,9 +41,9 @@ export const HeroAndFeatures: React.FC<HeroAndFeaturesProps> = ({
 
         <div className="relative z-20 max-w-5xl mx-auto px-6 py-16 sm:py-24 text-center sm:text-left">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-400 bg-amber-400/10 border border-amber-400/20 px-3 py-1 rounded-md mb-6">
-            <span>B2B GARMENT & APPAREL WHOLESALE HUB</span>
+            <span>B2B WHOLESALE & MILL HUB</span>
             <span aria-hidden="true">·</span>
-            <span>KATHMANDU, NEPAL</span>
+            <span>{businessName.toUpperCase()}</span>
           </div>
 
           <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-white max-w-3xl leading-tight">
@@ -46,7 +51,7 @@ export const HeroAndFeatures: React.FC<HeroAndFeaturesProps> = ({
           </h1>
 
           <p className="mt-4 text-base sm:text-lg text-slate-300 max-w-2xl leading-relaxed">
-            Standardized wholesale packs, transparent GSM fabric specifications, and structured credit limits for registered clothing retailers in Kathmandu, Pokhara, Butwal, Biratnagar, and all 77 districts.
+            Standardized wholesale packs, transparent GSM fabric specifications, and structured ordering limits for registered clothing showrooms and retail partners across Kathmandu, Pokhara, Butwal, Biratnagar, and all 77 districts.
           </p>
 
           {/* Key Wholesale Specs Row */}
@@ -56,9 +61,15 @@ export const HeroAndFeatures: React.FC<HeroAndFeaturesProps> = ({
               <span>Standard Packs (10–12 pcs)</span>
             </div>
             <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 px-3 py-2 rounded-lg">
-              <Shield className="w-4 h-4 text-emerald-400" />
-              <span>Tiered Limits (C: NPR 200k · B: 75k · F: 35k)</span>
+              <Factory className="w-4 h-4 text-amber-400" />
+              <span>Mill: {manufacturerName}</span>
             </div>
+            {!settings.hideTierPricing && (
+              <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 px-3 py-2 rounded-lg">
+                <Shield className="w-4 h-4 text-emerald-400" />
+                <span>Tiered Limits (C: NPR 200k · B: 75k · F: 35k)</span>
+              </div>
+            )}
             <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 px-3 py-2 rounded-lg">
               <Truck className="w-4 h-4 text-sky-400" />
               <span>Inter-District Bilty Freight</span>

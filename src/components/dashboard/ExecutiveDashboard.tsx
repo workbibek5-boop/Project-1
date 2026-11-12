@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
 import { formatNpr } from '../../i18n';
 import {
@@ -21,13 +21,27 @@ import {
   Users,
   KeyRound,
   ShieldCheck,
-  Settings,
-  X,
-  Check,
-  AlertCircle,
+  Calendar,
+  Filter,
+  Eye,
+  ShoppingBag,
+  ExternalLink,
+  Boxes,
+  XCircle,
   Database,
-  ArrowRight,
+  Search,
+  Check,
+  X,
+  Layers,
+  ArrowUpDown,
+  RefreshCw,
+  FileText,
+  Phone,
+  Building,
+  AlertCircle,
+  Scissors,
 } from 'lucide-react';
+import { WholesaleCustomer, CentralOrder, CashSale, CustomerCategory } from '../../db/indexedDb';
 
 interface ExecutiveDashboardProps {
   onNavigate: (tab: string) => void;
@@ -36,485 +50,1385 @@ interface ExecutiveDashboardProps {
 
 export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   onNavigate,
-  onOpenQuickAddCustomer,
 }) => {
   const {
-    metrics,
     sales,
     expenses,
     products,
     customers,
+    serialUsers,
+    centralOrders,
     settings,
-    isOnline,
-    updateCbfAmounts,
-    refreshAllData,
+    approveCustomer,
+    rejectCustomer,
+    suspendCustomer,
+    reactivateCustomer,
+    recordBillPayment,
   } = useClothingWholesale();
 
-  // Latest 6 sales
-  const recentSales = sales.slice(0, 6);
+  // Exactly Two Main Dashboard Tabs as per PART 1
+  const [activeMainTab, setActiveMainTab] = useState<'customers' | 'payments_gsm'>('customers');
 
-  // Active customer count
-  const activeCustomersCount = customers.filter((c) => (c.status || 'active') === 'active').length;
+  // Date Filter: 'today' | 'week' | 'month' | 'all'
+  const [dateFilter, setDateFilter] = useState<'today' | 'week' | 'month' | 'all'>('month');
 
-  // C/B/F Configuration Modal State
-  const [isCbfModalOpen, setIsCbfModalOpen] = useState(false);
-  const [cbfInputs, setCbfInputs] = useState({
-    C: settings.cbfAmounts?.C !== undefined && settings.cbfAmounts?.C !== null ? String(settings.cbfAmounts.C) : '200000',
-    B: settings.cbfAmounts?.B !== undefined && settings.cbfAmounts?.B !== null ? String(settings.cbfAmounts.B) : '75000',
-    F: settings.cbfAmounts?.F !== undefined && settings.cbfAmounts?.F !== null ? String(settings.cbfAmounts.F) : '35000',
-  });
-  const [cbfSaveMsg, setCbfSaveMsg] = useState<string | null>(null);
+  // Customer Approval Action Feedback State
+  const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isProcessingApproval, setIsProcessingApproval] = useState<string | null>(null);
+  const [selectedCustomerDetails, setSelectedCustomerDetails] = useState<WholesaleCustomer | null>(null);
 
-  const handleSaveCbfAmounts = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const numC = cbfInputs.C.trim() === '' ? null : Number(cbfInputs.C);
-      const numB = cbfInputs.B.trim() === '' ? null : Number(cbfInputs.B);
-      const numF = cbfInputs.F.trim() === '' ? null : Number(cbfInputs.F);
+  // Tab 1 (Customers) Filters & Search
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerStatusFilter, setCustomerStatusFilter] = useState<string>('all');
+  const [customerPage, setCustomerPage] = useState(1);
+  const customersPerPage = 10;
 
-      await updateCbfAmounts({
-        C: numC !== null && !isNaN(numC) ? numC : null,
-        B: numB !== null && !isNaN(numB) ? numB : null,
-        F: numF !== null && !isNaN(numF) ? numF : null,
+  // Tab 2 (Payments & Balances) Filters & Payment Record Modal
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [paymentTargetSale, setPaymentTargetSale] = useState<CashSale | null>(null);
+  const [payAmountInput, setPayAmountInput] = useState<number>(0);
+  const [payRefInput, setPayRefInput] = useState('');
+  const [payMethodInput, setPayMethodInput] = useState('fonepay_qr');
+  const [payNotesInput, setPayNotesInput] = useState('');
+  const [isSubmittingPay, setIsSubmittingPay] = useState(false);
+
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+
+  // 1. Calculations from actual database records
+  const filteredSalesForDateRange = useMemo(() => {
+    return sales.filter((s) => {
+      if (s.status !== 'completed') return false;
+      if (dateFilter === 'today') return s.timestamp.slice(0, 10) === todayStr;
+      if (dateFilter === 'week') return s.timestamp >= sevenDaysAgo;
+      if (dateFilter === 'month') return s.timestamp >= monthStart;
+      return true;
+    });
+  }, [sales, dateFilter, todayStr, sevenDaysAgo, monthStart]);
+
+  const filteredSalesTotal = useMemo(
+    () => filteredSalesForDateRange.reduce((acc, s) => acc + s.grandTotal, 0),
+    [filteredSalesForDateRange]
+  );
+
+  // Collected Payments (strictly collected funds; unpaid invoices are never counted as collected)
+  const totalCollectedPayments = useMemo(() => {
+    return filteredSalesForDateRange.reduce((acc, s) => {
+      if (s.paymentStatus === 'paid') return acc + s.grandTotal;
+      return acc + (s.amountPaid || 0);
+    }, 0);
+  }, [filteredSalesForDateRange]);
+
+  // Outstanding Customer Balances on Issued Invoices
+  const totalOutstandingBalance = useMemo(() => {
+    return filteredSalesForDateRange.reduce((acc, s) => {
+      if (s.paymentStatus === 'paid') return acc;
+      const paid = s.amountPaid || 0;
+      return acc + Math.max(0, s.grandTotal - paid);
+    }, 0);
+  }, [filteredSalesForDateRange]);
+
+  // Customer Approvals Queue (Pending registrations from Store Portal or Admin)
+  const pendingApprovalCustomers = useMemo(() => {
+    return customers.filter(
+      (c) => c.approvalStatus === 'pending' || (c.status === 'inactive' && c.approvalStatus !== 'rejected')
+    );
+  }, [customers]);
+
+  // Financial aggregates mapped per customer
+  const customerFinancialMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        totalBilled: number;
+        totalPaid: number;
+        balanceDue: number;
+        ordersCount: number;
+        invoicesCount: number;
+        lastOrderDate?: string;
+      }
+    >();
+
+    customers.forEach((c) => {
+      map.set(c.id, {
+        totalBilled: 0,
+        totalPaid: 0,
+        balanceDue: 0,
+        ordersCount: 0,
+        invoicesCount: 0,
       });
+    });
 
-      setCbfSaveMsg('C/B/F Category limits successfully updated in persistent storage!');
-      setTimeout(() => {
-        setCbfSaveMsg(null);
-        setIsCbfModalOpen(false);
-      }, 1400);
+    sales.forEach((s) => {
+      if (s.status !== 'completed') return;
+      const cust = customers.find(
+        (c) =>
+          (s.customerId && c.id === s.customerId) ||
+          (s.customerSerial && c.serialNumber?.toUpperCase() === s.customerSerial.toUpperCase())
+      );
+      if (cust) {
+        const existing = map.get(cust.id) || {
+          totalBilled: 0,
+          totalPaid: 0,
+          balanceDue: 0,
+          ordersCount: 0,
+          invoicesCount: 0,
+        };
+        const paid = s.paymentStatus === 'paid' ? s.grandTotal : s.amountPaid || 0;
+        const due = Math.max(0, s.grandTotal - paid);
+
+        map.set(cust.id, {
+          ...existing,
+          totalBilled: existing.totalBilled + s.grandTotal,
+          totalPaid: existing.totalPaid + paid,
+          balanceDue: existing.balanceDue + due,
+          invoicesCount: existing.invoicesCount + 1,
+        });
+      }
+    });
+
+    centralOrders.forEach((o) => {
+      const cust = customers.find(
+        (c) =>
+          (o.customerId && c.id === o.customerId) ||
+          (o.userNumber && c.serialNumber?.toUpperCase() === o.userNumber.toUpperCase())
+      );
+      if (cust) {
+        const existing = map.get(cust.id) || {
+          totalBilled: 0,
+          totalPaid: 0,
+          balanceDue: 0,
+          ordersCount: 0,
+          invoicesCount: 0,
+        };
+        map.set(cust.id, {
+          ...existing,
+          ordersCount: existing.ordersCount + 1,
+          lastOrderDate:
+            !existing.lastOrderDate || o.submissionDate > existing.lastOrderDate
+              ? o.submissionDate
+              : existing.lastOrderDate,
+        });
+      }
+    });
+
+    return map;
+  }, [customers, sales, centralOrders]);
+
+  // Tab 1 Filtered Customers List
+  const filteredCustomersList = useMemo(() => {
+    return customers.filter((c) => {
+      // Status filter
+      if (customerStatusFilter === 'pending') {
+        if (c.approvalStatus !== 'pending' && !(c.status === 'inactive' && c.approvalStatus !== 'rejected'))
+          return false;
+      } else if (customerStatusFilter === 'approved') {
+        if (c.status !== 'active' || c.approvalStatus !== 'approved') return false;
+      } else if (customerStatusFilter === 'rejected') {
+        if (c.approvalStatus !== 'rejected') return false;
+      } else if (customerStatusFilter === 'suspended') {
+        if (c.status !== 'suspended') return false;
+      }
+
+      // Search query
+      if (customerSearch.trim()) {
+        const q = customerSearch.trim().toLowerCase();
+        const matchesName = c.name?.toLowerCase().includes(q);
+        const matchesBusiness = c.businessName?.toLowerCase().includes(q);
+        const matchesSerial = c.serialNumber?.toLowerCase().includes(q);
+        const matchesPhone = c.phone?.toLowerCase().includes(q);
+        const matchesCity = c.city?.toLowerCase().includes(q);
+        return matchesName || matchesBusiness || matchesSerial || matchesPhone || matchesCity;
+      }
+      return true;
+    });
+  }, [customers, customerStatusFilter, customerSearch]);
+
+  const paginatedCustomers = useMemo(() => {
+    const start = (customerPage - 1) * customersPerPage;
+    return filteredCustomersList.slice(start, start + customersPerPage);
+  }, [filteredCustomersList, customerPage]);
+
+  const totalCustomerPages = Math.max(1, Math.ceil(filteredCustomersList.length / customersPerPage));
+
+  // GSM Analysis from Products & Order Specifications
+  const gsmAnalytics = useMemo(() => {
+    // Categories: Lightweight (< 180 GSM), Midweight (180-260 GSM), Heavyweight (> 260 GSM), Polyfill/Specialty
+    const gsmGroups: Record<
+      string,
+      { label: string; range: string; count: number; totalStock: number; sampleFabrics: string[] }
+    > = {
+      light: {
+        label: 'Lightweight Knits & Cottons',
+        range: '140 – 180 GSM',
+        count: 0,
+        totalStock: 0,
+        sampleFabrics: ['100% Combed Compact Cotton, 160 GSM', 'Lawn Cotton', 'Voile'],
+      },
+      mid: {
+        label: 'Midweight Piqué & Casuals',
+        range: '190 – 260 GSM',
+        count: 0,
+        totalStock: 0,
+        sampleFabrics: ['100% Combed Cotton Piqué, 220 GSM', 'Oxford Weave', 'Twill'],
+      },
+      heavy: {
+        label: 'Heavyweight Winter Fleece',
+        range: '280 – 420 GSM',
+        count: 0,
+        totalStock: 0,
+        sampleFabrics: ['80% Organic Cotton / 20% Poly, 380 GSM Heavy Fleece', 'French Terry'],
+      },
+      poly: {
+        label: 'Outerwear & Polyfill Liners',
+        range: '150 – 220 GSM Polyfill',
+        count: 0,
+        totalStock: 0,
+        sampleFabrics: ['Water-Repellent Micro-Poly Shell, 180 GSM Polyfill'],
+      },
+    };
+
+    products.forEach((p) => {
+      const desc = `${p.fabric || ''} ${p.name || ''}`.toLowerCase();
+      if (desc.includes('380') || desc.includes('fleece') || desc.includes('heavy') || desc.includes('terry')) {
+        gsmGroups.heavy.count += 1;
+        gsmGroups.heavy.totalStock += p.totalStock;
+      } else if (desc.includes('polyfill') || desc.includes('micro-poly') || desc.includes('jacket')) {
+        gsmGroups.poly.count += 1;
+        gsmGroups.poly.totalStock += p.totalStock;
+      } else if (desc.includes('220') || desc.includes('piqué') || desc.includes('polo') || desc.includes('midweight')) {
+        gsmGroups.mid.count += 1;
+        gsmGroups.mid.totalStock += p.totalStock;
+      } else {
+        gsmGroups.light.count += 1;
+        gsmGroups.light.totalStock += p.totalStock;
+      }
+    });
+
+    return Object.values(gsmGroups);
+  }, [products]);
+
+  // Approval Handlers
+  const handleApprove = async (customer: WholesaleCustomer, category?: CustomerCategory) => {
+    setIsProcessingApproval(customer.id);
+    try {
+      const res = await approveCustomer(customer.id, category || customer.category);
+      if (res.success) {
+        setActionNotice({
+          type: 'success',
+          message: `Customer "${customer.name}" (${customer.serialNumber}) approved successfully as verified wholesale buyer!`,
+        });
+      } else {
+        setActionNotice({ type: 'error', message: res.error || 'Failed to approve customer.' });
+      }
     } catch (err: any) {
-      setCbfSaveMsg(err?.message || 'Failed to save amounts');
+      setActionNotice({ type: 'error', message: err?.message || 'Error approving account.' });
+    } finally {
+      setIsProcessingApproval(null);
+      setTimeout(() => setActionNotice(null), 4000);
     }
   };
 
-  const threshold = settings.defaultLowStockThreshold || 15;
+  const handleReject = async (customer: WholesaleCustomer) => {
+    const reason = prompt(
+      `Reject registration for ${customer.name}? Enter optional rejection reason for record:`,
+      'Wholesale application did not meet trading eligibility criteria.'
+    );
+    if (reason === null) return;
+
+    setIsProcessingApproval(customer.id);
+    try {
+      const res = await rejectCustomer(customer.id, reason);
+      if (res.success) {
+        setActionNotice({
+          type: 'success',
+          message: `Customer application for "${customer.name}" rejected and access restricted.`,
+        });
+      } else {
+        setActionNotice({ type: 'error', message: res.error || 'Failed to reject application.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', message: err?.message || 'Error rejecting account.' });
+    } finally {
+      setIsProcessingApproval(null);
+      setTimeout(() => setActionNotice(null), 4000);
+    }
+  };
+
+  const handleSuspend = async (customer: WholesaleCustomer) => {
+    if (!confirm(`Are you sure you want to suspend account for ${customer.name} (${customer.serialNumber})?`))
+      return;
+    setIsProcessingApproval(customer.id);
+    try {
+      const res = await suspendCustomer(customer.id);
+      if (res.success) {
+        setActionNotice({
+          type: 'success',
+          message: `Customer "${customer.name}" has been suspended. Store login & checkout access revoked.`,
+        });
+      } else {
+        setActionNotice({ type: 'error', message: res.error || 'Failed to suspend account.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', message: err?.message || 'Error suspending account.' });
+    } finally {
+      setIsProcessingApproval(null);
+      setTimeout(() => setActionNotice(null), 4000);
+    }
+  };
+
+  const handleReactivate = async (customer: WholesaleCustomer) => {
+    setIsProcessingApproval(customer.id);
+    try {
+      const res = await reactivateCustomer(customer.id);
+      if (res.success) {
+        setActionNotice({
+          type: 'success',
+          message: `Customer "${customer.name}" reactivated and restored to Approved wholesale status.`,
+        });
+      } else {
+        setActionNotice({ type: 'error', message: res.error || 'Failed to reactivate account.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', message: err?.message || 'Error reactivating account.' });
+    } finally {
+      setIsProcessingApproval(null);
+      setTimeout(() => setActionNotice(null), 4000);
+    }
+  };
+
+  // Payment Recording Handler
+  const handleOpenPaymentModal = (sale: CashSale) => {
+    const alreadyPaid = sale.paymentStatus === 'paid' ? sale.grandTotal : sale.amountPaid || 0;
+    const due = Math.max(0, sale.grandTotal - alreadyPaid);
+    setPaymentTargetSale(sale);
+    setPayAmountInput(due);
+    setPayRefInput('');
+    setPayMethodInput('fonepay_qr');
+    setPayNotesInput('');
+  };
+
+  const handleSavePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentTargetSale) return;
+    if (!payRefInput.trim()) {
+      alert('Confirmed payment reference / transaction voucher ID is required.');
+      return;
+    }
+    if (payAmountInput <= 0) {
+      alert('Payment amount must be greater than zero.');
+      return;
+    }
+
+    setIsSubmittingPay(true);
+    try {
+      const res = await recordBillPayment(paymentTargetSale.id, {
+        amount: payAmountInput,
+        paymentMethod: payMethodInput,
+        reference: payRefInput.trim(),
+        notes: payNotesInput.trim(),
+        staffName: 'Admin Desk',
+      });
+      if (res.success) {
+        setActionNotice({
+          type: 'success',
+          message: `Payment of ${formatNpr(payAmountInput)} recorded against Invoice #${paymentTargetSale.invoiceNumber}!`,
+        });
+        setPaymentTargetSale(null);
+      } else {
+        alert(res.error || 'Failed to record bill payment.');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Error saving payment.');
+    } finally {
+      setIsSubmittingPay(false);
+      setTimeout(() => setActionNotice(null), 4000);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      {/* 1. Executive Welcome & Top Summary */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      {/* 1. Executive Top Bar with Date Range Filter */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            <span>Executive Operations Control</span>
+            <span>Executive Business Operations</span>
             <span aria-hidden="true">·</span>
-            <span>Local IndexedDB Persistence</span>
+            <span>Real Database Records</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
-            {settings.businessName}
+          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 mt-0.5">
+            {settings.businessName} Control Center
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {settings.tradingName} · Central Backend · {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
+            {new Date().toLocaleDateString('en-GB', {
+              weekday: 'long',
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            })}{' '}
+            · Complete synchronization between Store Portal buyer accounts and Admin approvals.
           </p>
         </div>
 
-        {/* Offline & Central Storage Status */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold shadow-2xs">
-            <Database className="w-3.5 h-3.5" />
-            <span>IndexedDB: v4 Healthy</span>
-          </div>
-
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold shadow-2xs">
-            <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-            <span>{isOnline ? 'Online Sync Ready' : 'Offline Autonomous'}</span>
-          </div>
+        {/* Date Filter Pills */}
+        <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+          {[
+            { id: 'today', label: 'Today' },
+            { id: 'week', label: 'Last 7 Days' },
+            { id: 'month', label: 'This Month' },
+            { id: 'all', label: 'All Time' },
+          ].map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setDateFilter(f.id as any)}
+              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                dateFilter === f.id
+                  ? 'bg-slate-900 text-white font-bold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* 2. Quick Action Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-2">
-        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-          Quick Actions
-        </span>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Add Customer / Generate Serial */}
+      {/* Global Action Feedback Notice */}
+      {actionNotice && (
+        <div
+          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-3 shadow-2xs transition-all ${
+            actionNotice.type === 'success'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border border-rose-200 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {actionNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{actionNotice.message}</span>
+          </div>
           <button
-            onClick={() => onNavigate('customers')}
-            className="py-2 px-3.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            onClick={() => setActionNotice(null)}
+            className="text-slate-500 hover:text-slate-800 text-xs font-bold cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 text-amber-400" />
-            <span>Add Customer</span>
-          </button>
-
-          <button
-            onClick={() => onNavigate('customers')}
-            className="py-2 px-3.5 bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-            <span>Generate Serial</span>
-          </button>
-
-          {/* New POS Bill */}
-          <button
-            onClick={() => onNavigate('transactions')}
-            className="py-2 px-3.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-          >
-            <CreditCard className="w-3.5 h-3.5 text-slate-700" />
-            <span>New Bill (POS)</span>
-          </button>
-
-          {/* Add Purchase (Source of Truth in Inventory) */}
-          <button
-            onClick={() => onNavigate('inventory')}
-            className="py-2 px-3.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            title="Purchases are maintained inside Inventory as source of truth"
-          >
-            <Truck className="w-3.5 h-3.5 text-slate-500" />
-            <span>Add Purchase</span>
-          </button>
-
-          {/* Add Operating Expense */}
-          <button
-            onClick={() => onNavigate('transactions')}
-            className="py-2 px-3.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-          >
-            <Wallet className="w-3.5 h-3.5 text-slate-500" />
-            <span>Add Expense</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
 
-      {/* 3. Core Financial & Operations KPI Cards */}
+      {/* 2. Primary 4 Financial Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Today's Sales */}
+        {/* Card 1: Invoiced Sales */}
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Today's Sales</span>
+            <span className="text-xs font-semibold text-slate-500">
+              Invoiced Sales ({dateFilter === 'today' ? 'Today' : dateFilter === 'month' ? 'MTD' : dateFilter === 'week' ? '7 Days' : 'All Time'})
+            </span>
             <span className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700">
               <TrendingUp className="w-4 h-4" />
             </span>
           </div>
           <div className="text-xl sm:text-2xl font-black text-slate-900 mt-2 font-mono">
-            {formatNpr(metrics.todaySalesTotal)}
+            {formatNpr(filteredSalesTotal)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-            <span>{metrics.todaySalesCount} bill(s) issued today</span>
+            <span>{filteredSalesForDateRange.length} invoice(s) issued</span>
+            <span className="text-emerald-700 font-semibold font-mono">Realized</span>
+          </div>
+        </div>
+
+        {/* Card 2: Collected Cash Payments */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500">Realized Collections</span>
+            <span className="p-1.5 rounded-lg bg-blue-50 text-blue-700">
+              <Receipt className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="text-xl sm:text-2xl font-black text-blue-900 mt-2 font-mono">
+            {formatNpr(totalCollectedPayments)}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
+            <span className="text-blue-700 font-medium">Bank & Fonepay Verified</span>
             <button
-              onClick={() => onNavigate('transactions')}
-              className="text-emerald-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
+              onClick={() => setActiveMainTab('payments_gsm')}
+              className="text-blue-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
             >
-              Ledger <ArrowUpRight className="w-3 h-3" />
+              Balances &rarr;
             </button>
           </div>
         </div>
 
-        {/* Today's Operating Expenses */}
+        {/* Card 3: Outstanding Customer Balances */}
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Today's Operating Expenses</span>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-700">
+            <span className="text-xs font-semibold text-slate-500">Outstanding Balances</span>
+            <span className="p-1.5 rounded-lg bg-rose-50 text-rose-700">
               <Wallet className="w-4 h-4" />
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 mt-2 font-mono">
-            {formatNpr(metrics.todayExpensesTotal)}
+          <div className="text-xl sm:text-2xl font-black text-rose-700 mt-2 font-mono">
+            {formatNpr(totalOutstandingBalance)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-            <span>Shop, freight & utilities</span>
+            <span className="text-rose-600 font-medium">Pending Settlement</span>
             <button
-              onClick={() => onNavigate('transactions')}
-              className="text-slate-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
+              onClick={() => setActiveMainTab('payments_gsm')}
+              className="text-rose-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
             >
-              Expenses <ArrowUpRight className="w-3 h-3" />
+              Ledger &rarr;
             </button>
           </div>
         </div>
 
-        {/* Total Active Customers */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+        {/* Card 4: Customer Approvals Queue Status */}
+        <div
+          className={`border rounded-2xl p-4 shadow-2xs transition-all ${
+            pendingApprovalCustomers.length > 0
+              ? 'bg-amber-50/80 border-amber-300'
+              : 'bg-white border-slate-200'
+          }`}
+        >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Active Customers</span>
-            <span className="p-1.5 rounded-lg bg-blue-50 text-blue-700">
+            <span className="text-xs font-semibold text-slate-600">Pending Customer Approvals</span>
+            <span
+              className={`p-1.5 rounded-lg ${
+                pendingApprovalCustomers.length > 0
+                  ? 'bg-amber-200/80 text-amber-900'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
               <Users className="w-4 h-4" />
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 mt-2 font-mono">
-            {activeCustomersCount} <span className="text-xs font-normal text-slate-500">buyers</span>
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-            <span>{customers.length} total registered</span>
-            <button
-              onClick={() => onNavigate('customers')}
-              className="text-blue-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
-            >
-              Directory <ArrowUpRight className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-
-        {/* Low-Stock Alerts */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Low-Stock Alerts</span>
-            <span
-              className={`p-1.5 rounded-lg ${
-                metrics.lowStockCount > 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-400'
-              }`}
-            >
-              <AlertTriangle className="w-4 h-4" />
+          <div className="text-xl sm:text-2xl font-black text-slate-900 mt-2 font-mono flex items-baseline gap-2">
+            <span className={pendingApprovalCustomers.length > 0 ? 'text-amber-700' : 'text-slate-900'}>
+              {pendingApprovalCustomers.length}
             </span>
-          </div>
-          <div
-            className={`text-xl sm:text-2xl font-black mt-2 font-mono ${
-              metrics.lowStockCount > 0 ? 'text-rose-700' : 'text-slate-900'
-            }`}
-          >
-            {metrics.lowStockCount} <span className="text-xs font-normal text-slate-500">variants</span>
+            <span className="text-xs font-normal text-slate-500">registrations awaiting verification</span>
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-            <span>Threshold: ≤ {threshold} pcs</span>
+            <span>{customers.length} total registered accounts</span>
             <button
-              onClick={() => onNavigate('inventory')}
-              className="text-rose-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
+              onClick={() => {
+                setActiveMainTab('customers');
+                setCustomerStatusFilter('pending');
+              }}
+              className="text-amber-800 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
             >
-              Stock Matrix <ArrowUpRight className="w-3 h-3" />
+              Review &rarr;
             </button>
           </div>
         </div>
       </div>
 
-      {/* 4. C/B/F Category Configuration Card (Fixes C/B/F display bug) */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white rounded-2xl p-5 shadow-sm space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded text-[10px] font-black uppercase tracking-wider">
-                CONFIDENTIAL BUSINESS THRESHOLDS
-              </span>
-              <span className="text-slate-400 text-xs">· Admin Visible Only</span>
+      {/* PART 1A — DEDICATED CUSTOMER APPROVAL QUEUE (When there are pending registrations) */}
+      {pendingApprovalCustomers.length > 0 && (
+        <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-300/80 rounded-2xl p-5 shadow-2xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center font-bold">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span>Storefront Registration Approval Queue</span>
+                  <span className="px-2 py-0.2 bg-amber-200 text-amber-900 rounded-full text-[10px] font-mono">
+                    {pendingApprovalCustomers.length} Pending
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-600">
+                  New wholesale buyer registrations from the Store Portal requiring verified tier assignment and approval before order placement.
+                </p>
+              </div>
             </div>
-            <h3 className="text-sm font-bold mt-1 text-white">
-              C / B / F Category Credit & Allocation Limits
-            </h3>
           </div>
 
-          <button
-            onClick={() => {
-              setCbfInputs({
-                C: settings.cbfAmounts?.C !== undefined && settings.cbfAmounts?.C !== null ? String(settings.cbfAmounts.C) : '',
-                B: settings.cbfAmounts?.B !== undefined && settings.cbfAmounts?.B !== null ? String(settings.cbfAmounts.B) : '',
-                F: settings.cbfAmounts?.F !== undefined && settings.cbfAmounts?.F !== null ? String(settings.cbfAmounts.F) : '',
-              });
-              setCbfSaveMsg(null);
-              setIsCbfModalOpen(true);
-            }}
-            className="px-3.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-bold rounded-xl transition-colors cursor-pointer self-start sm:self-auto"
-          >
-            Configure C/B/F Limits
-          </button>
-        </div>
-
-        {/* Display each category's limit, or "Not Configured" if null/undefined */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-          {/* Category C */}
-          <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-400">Category C (Premium)</span>
-              <span className="text-[10px] font-mono text-slate-400">T-1 Tier</span>
-            </div>
-            <div className="text-lg font-mono font-bold mt-1 text-white">
-              {settings.cbfAmounts?.C !== undefined && settings.cbfAmounts?.C !== null
-                ? formatNpr(settings.cbfAmounts.C)
-                : <span className="text-amber-300 font-normal italic text-sm">Not Configured</span>}
-            </div>
-            <p className="text-[10px] text-slate-400 mt-0.5">
-              Top volume tier and high credit limit
-            </p>
-          </div>
-
-          {/* Category B */}
-          <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-blue-400">Category B (Regular)</span>
-              <span className="text-[10px] font-mono text-slate-400">T-2 Tier</span>
-            </div>
-            <div className="text-lg font-mono font-bold mt-1 text-white">
-              {settings.cbfAmounts?.B !== undefined && settings.cbfAmounts?.B !== null
-                ? formatNpr(settings.cbfAmounts.B)
-                : <span className="text-blue-300 font-normal italic text-sm">Not Configured</span>}
-            </div>
-            <p className="text-[10px] text-slate-400 mt-0.5">
-              Standard wholesale regular buyer limits
-            </p>
-          </div>
-
-          {/* Category F */}
-          <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-emerald-400">Category F (Trial)</span>
-              <span className="text-[10px] font-mono text-slate-400">T-3 Tier</span>
-            </div>
-            <div className="text-lg font-mono font-bold mt-1 text-white">
-              {settings.cbfAmounts?.F !== undefined && settings.cbfAmounts?.F !== null
-                ? formatNpr(settings.cbfAmounts.F)
-                : <span className="text-emerald-300 font-normal italic text-sm">Not Configured</span>}
-            </div>
-            <p className="text-[10px] text-slate-400 mt-0.5">
-              Trial entry-level wholesale buyer limits
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Recent Transactions Table */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <Receipt className="w-4 h-4 text-slate-700" />
-            <h2 className="text-sm font-bold text-slate-900">Recent Transactions</h2>
-          </div>
-          <button
-            onClick={() => onNavigate('transactions')}
-            className="text-xs text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-          >
-            View All Transactions →
-          </button>
-        </div>
-
-        {recentSales.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500">
-            No transactions recorded yet. Click "New Bill (POS)" to issue your first cash invoice.
-          </div>
-        ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="border-b border-slate-100 text-slate-500 text-[11px] font-semibold">
-                  <th className="pb-2">Invoice #</th>
-                  <th className="pb-2">Customer Name</th>
-                  <th className="pb-2">Time</th>
-                  <th className="pb-2 text-right">Items</th>
-                  <th className="pb-2 text-right">Grand Total</th>
-                  <th className="pb-2 text-center">Status</th>
+                <tr className="border-b border-amber-200 text-slate-600 font-bold uppercase text-[10px] tracking-wider">
+                  <th className="py-2.5 px-3">Serial / User #</th>
+                  <th className="py-2.5 px-3">Customer / Retail Store</th>
+                  <th className="py-2.5 px-3">Contact Phone</th>
+                  <th className="py-2.5 px-3">Location</th>
+                  <th className="py-2.5 px-3">Applied Tier</th>
+                  <th className="py-2.5 px-3 text-right">Admin Verification Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {recentSales.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-2.5 font-mono font-bold text-slate-900">{s.invoiceNumber}</td>
-                    <td className="py-2.5 text-slate-800 font-medium">
-                      {s.customerName || 'Walk-in Cash Buyer'}
+              <tbody className="divide-y divide-amber-100">
+                {pendingApprovalCustomers.map((cust) => (
+                  <tr key={cust.id} className="hover:bg-amber-100/40 transition-colors">
+                    <td className="py-3 px-3 font-mono font-bold text-slate-900">
+                      {cust.serialNumber}
                     </td>
-                    <td className="py-2.5 text-slate-500">
-                      {new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    <td className="py-3 px-3">
+                      <div className="font-bold text-slate-900">{cust.name}</div>
+                      {cust.businessName && (
+                        <div className="text-[11px] text-slate-600">{cust.businessName}</div>
+                      )}
                     </td>
-                    <td className="py-2.5 text-right font-mono text-slate-700">
-                      {s.items.reduce((acc, it) => acc + it.quantity, 0)} pcs
+                    <td className="py-3 px-3 font-mono text-slate-700">
+                      {cust.phone || '—'}
                     </td>
-                    <td className="py-2.5 text-right font-mono font-bold text-slate-900">
-                      {formatNpr(s.grandTotal)}
+                    <td className="py-3 px-3 text-slate-600">
+                      {cust.city || cust.address || 'Kathmandu, Nepal'}
                     </td>
-                    <td className="py-2.5 text-center">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          s.status === 'completed'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-rose-100 text-rose-800'
-                        }`}
-                      >
-                        {s.status}
+                    <td className="py-3 px-3">
+                      <span className="px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-slate-900 text-amber-400">
+                        Category {cust.category}
                       </span>
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => setSelectedCustomerDetails(cust)}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          View Details
+                        </button>
+                        <button
+                          disabled={isProcessingApproval === cust.id}
+                          onClick={() => handleReject(cust)}
+                          className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          disabled={isProcessingApproval === cust.id}
+                          onClick={() => handleApprove(cust)}
+                          className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer shadow-2xs flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Approve Account</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* PART 1B — EXACTLY TWO PROMINENT DASHBOARD TABS */}
+      <div className="space-y-4">
+        {/* Large Distinguishable Tab Selector */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-1.5 bg-slate-100/90 rounded-2xl border border-slate-200/80 shadow-2xs">
+          {/* Tab 1: Customers */}
+          <button
+            type="button"
+            onClick={() => setActiveMainTab('customers')}
+            className={`flex items-center justify-center gap-3 py-3.5 px-5 rounded-xl transition-all cursor-pointer ${
+              activeMainTab === 'customers'
+                ? 'bg-slate-900 text-white shadow-md'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                activeMainTab === 'customers'
+                  ? 'bg-amber-400 text-slate-950 font-bold'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              <Users className="w-5 h-5" />
+            </div>
+            <div className="text-left">
+              <div className="text-sm sm:text-base font-black leading-tight flex items-center gap-2">
+                <span>Tab 1: Customers</span>
+                <span
+                  className={`px-2 py-0.2 rounded-full text-[10px] font-mono ${
+                    activeMainTab === 'customers'
+                      ? 'bg-slate-800 text-amber-300'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {customers.length}
+                </span>
+              </div>
+              <p
+                className={`text-[11px] truncate mt-0.5 ${
+                  activeMainTab === 'customers' ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Approval statuses, buyer profiles, contact details & account orders
+              </p>
+            </div>
+          </button>
+
+          {/* Tab 2: Payments, Balances & GSM */}
+          <button
+            type="button"
+            onClick={() => setActiveMainTab('payments_gsm')}
+            className={`flex items-center justify-center gap-3 py-3.5 px-5 rounded-xl transition-all cursor-pointer ${
+              activeMainTab === 'payments_gsm'
+                ? 'bg-slate-900 text-white shadow-md'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                activeMainTab === 'payments_gsm'
+                  ? 'bg-emerald-400 text-slate-950 font-bold'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              <Wallet className="w-5 h-5" />
+            </div>
+            <div className="text-left">
+              <div className="text-sm sm:text-base font-black leading-tight flex items-center gap-2">
+                <span>Tab 2: Payments, Balances & GSM</span>
+                <span
+                  className={`px-2 py-0.2 rounded-full text-[10px] font-mono ${
+                    activeMainTab === 'payments_gsm'
+                      ? 'bg-slate-800 text-emerald-300'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {formatNpr(totalOutstandingBalance)}
+                </span>
+              </div>
+              <p
+                className={`text-[11px] truncate mt-0.5 ${
+                  activeMainTab === 'payments_gsm' ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Payment vouchers, balances, partial receipts & textile GSM density tracking
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {/* TAB 1 CONTENT: CUSTOMERS */}
+        {activeMainTab === 'customers' && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+            {/* Filter and Search Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={customerSearch}
+                  onChange={(e) => {
+                    setCustomerSearch(e.target.value);
+                    setCustomerPage(1);
+                  }}
+                  placeholder="Search by customer name, serial (e.g. C-0001), phone, or city..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                />
+              </div>
+
+              {/* Status Filters */}
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
+                {[
+                  { id: 'all', label: 'All Accounts', count: customers.length },
+                  { id: 'pending', label: 'Pending Approval', count: pendingApprovalCustomers.length },
+                  {
+                    id: 'approved',
+                    label: 'Approved',
+                    count: customers.filter((c) => c.status === 'active' && c.approvalStatus === 'approved').length,
+                  },
+                  {
+                    id: 'suspended',
+                    label: 'Suspended',
+                    count: customers.filter((c) => c.status === 'suspended').length,
+                  },
+                  {
+                    id: 'rejected',
+                    label: 'Rejected',
+                    count: customers.filter((c) => c.approvalStatus === 'rejected').length,
+                  },
+                ].map((pill) => (
+                  <button
+                    key={pill.id}
+                    onClick={() => {
+                      setCustomerStatusFilter(pill.id);
+                      setCustomerPage(1);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                      customerStatusFilter === pill.id
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="text-[10px] font-mono opacity-80">({pill.count})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Customers Table */}
+            <div className="overflow-x-auto border border-slate-100 rounded-xl">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px] tracking-wider">
+                    <th className="py-3 px-3.5">Serial / Code</th>
+                    <th className="py-3 px-3.5">Customer & Trading Name</th>
+                    <th className="py-3 px-3.5">Contact & City</th>
+                    <th className="py-3 px-3.5">Tier / Allowance</th>
+                    <th className="py-3 px-3.5">Account Status</th>
+                    <th className="py-3 px-3.5 text-right">Invoiced / Bal Due</th>
+                    <th className="py-3 px-3.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {paginatedCustomers.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-400">
+                        No customer accounts match your current search and filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedCustomers.map((cust) => {
+                      const fin = customerFinancialMap.get(cust.id) || {
+                        totalBilled: 0,
+                        totalPaid: 0,
+                        balanceDue: 0,
+                        ordersCount: 0,
+                        invoicesCount: 0,
+                      };
+
+                      return (
+                        <tr key={cust.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-3.5">
+                            <span className="font-mono font-bold text-slate-900 block">
+                              {cust.serialNumber}
+                            </span>
+                            {cust.fourDigitCode && (
+                              <span className="text-[10px] text-slate-400 font-mono block">
+                                PIN: {cust.fourDigitCode}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <div className="font-bold text-slate-900">{cust.name}</div>
+                            {cust.businessName && (
+                              <div className="text-[11px] text-slate-500">{cust.businessName}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <div className="font-mono text-slate-700">{cust.phone || '—'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {cust.city || 'Kathmandu'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <span className="px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-slate-100 text-slate-800 border border-slate-200">
+                              Tier {cust.category}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3.5">
+                            {cust.approvalStatus === 'pending' || (cust.status === 'inactive' && cust.approvalStatus !== 'rejected') ? (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                Pending Approval
+                              </span>
+                            ) : cust.status === 'suspended' ? (
+                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10px] font-bold">
+                                Suspended
+                              </span>
+                            ) : cust.approvalStatus === 'rejected' ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                                Rejected
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold flex items-center gap-1 w-fit">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                <span>Approved</span>
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 text-right font-mono">
+                            <div className="font-bold text-slate-900">{formatNpr(fin.totalBilled)}</div>
+                            <div
+                              className={`text-[11px] ${
+                                fin.balanceDue > 0 ? 'text-rose-600 font-bold' : 'text-slate-400'
+                              }`}
+                            >
+                              Due: {formatNpr(fin.balanceDue)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3.5 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => setSelectedCustomerDetails(cust)}
+                                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+                              >
+                                Profile
+                              </button>
+                              {cust.approvalStatus === 'pending' ? (
+                                <button
+                                  onClick={() => handleApprove(cust)}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                >
+                                  Approve
+                                </button>
+                              ) : cust.status === 'suspended' ? (
+                                <button
+                                  onClick={() => handleReactivate(cust)}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                >
+                                  Reactivate
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => handleSuspend(cust)}
+                                  className="px-2 py-1 text-slate-400 hover:text-rose-600 text-xs font-semibold cursor-pointer"
+                                  title="Suspend account"
+                                >
+                                  Suspend
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination */}
+            {totalCustomerPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                <span>
+                  Showing {(customerPage - 1) * customersPerPage + 1} to{' '}
+                  {Math.min(customerPage * customersPerPage, filteredCustomersList.length)} of{' '}
+                  {filteredCustomersList.length} customers
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    disabled={customerPage === 1}
+                    onClick={() => setCustomerPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 border border-slate-200 rounded-lg disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <span className="px-2 font-mono font-bold text-slate-800">
+                    {customerPage} / {totalCustomerPages}
+                  </span>
+                  <button
+                    disabled={customerPage === totalCustomerPages}
+                    onClick={() => setCustomerPage((p) => Math.min(totalCustomerPages, p + 1))}
+                    className="px-2.5 py-1 border border-slate-200 rounded-lg disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2 CONTENT: PAYMENTS, BALANCES & GSM */}
+        {activeMainTab === 'payments_gsm' && (
+          <div className="space-y-6">
+            {/* Top Row: GSM Textile & Fabric Density Analytics */}
+            <div className="bg-gradient-to-br from-slate-900 to-indigo-950 text-white rounded-2xl p-5 shadow-md border border-slate-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-700/80 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center font-bold">
+                    <Layers className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <span>GSM Fabric Density & Textile Weight Management</span>
+                      <span className="px-2 py-0.2 bg-amber-400/20 text-amber-300 rounded-full text-[10px] font-mono border border-amber-400/30">
+                        Nepal & Regional Mills
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-300">
+                      Authoritative tracking of garment inventory, customer orders, and receivables categorized by textile GSM specification.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4 GSM Category Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {gsmAnalytics.map((gsm, idx) => (
+                  <div
+                    key={`gsm-${idx}`}
+                    className="bg-slate-800/80 border border-slate-700 rounded-xl p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                        {gsm.range}
+                      </span>
+                      <span className="px-1.5 py-0.2 bg-slate-700 text-slate-300 text-[10px] font-mono rounded">
+                        {gsm.count} styles
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-white leading-tight">
+                      {gsm.label}
+                    </div>
+                    <div className="text-xs text-slate-400 flex items-baseline justify-between pt-1 border-t border-slate-700/60 font-mono">
+                      <span>In Stock:</span>
+                      <strong className="text-white">{gsm.totalStock.toLocaleString()} pcs</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Customer Balances & Payment Records Table */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-emerald-600" />
+                    <span>Customer Invoices & Payment Settlement Records</span>
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Realized payments, partial receipts, and unpaid receivables with confirmed transaction vouchers.
+                  </p>
+                </div>
+
+                <div className="relative max-w-xs w-full">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={paymentSearch}
+                    onChange={(e) => setPaymentSearch(e.target.value)}
+                    placeholder="Search invoice #, customer..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Invoices List */}
+              <div className="overflow-x-auto border border-slate-100 rounded-xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px] tracking-wider">
+                      <th className="py-2.5 px-3">Invoice # / Date</th>
+                      <th className="py-2.5 px-3">Customer / Serial</th>
+                      <th className="py-2.5 px-3">Grand Total</th>
+                      <th className="py-2.5 px-3">Paid Amount</th>
+                      <th className="py-2.5 px-3">Balance Due</th>
+                      <th className="py-2.5 px-3">Payment Status</th>
+                      <th className="py-2.5 px-3">Payment Ref / Voucher</th>
+                      <th className="py-2.5 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    {sales.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-10 text-center text-slate-400 font-sans">
+                          No sales or invoice records found in database.
+                        </td>
+                      </tr>
+                    ) : (
+                      sales
+                        .filter((s) => {
+                          if (!paymentSearch.trim()) return true;
+                          const q = paymentSearch.trim().toLowerCase();
+                          return (
+                            s.invoiceNumber?.toLowerCase().includes(q) ||
+                            s.customerName?.toLowerCase().includes(q) ||
+                            s.customerSerial?.toLowerCase().includes(q) ||
+                            s.paymentReference?.toLowerCase().includes(q)
+                          );
+                        })
+                        .slice(0, 15)
+                        .map((sale) => {
+                          const alreadyPaid =
+                            sale.paymentStatus === 'paid' ? sale.grandTotal : sale.amountPaid || 0;
+                          const due = Math.max(0, sale.grandTotal - alreadyPaid);
+
+                          return (
+                            <tr key={sale.id} className="hover:bg-slate-50 transition-colors">
+                              <td className="py-2.5 px-3">
+                                <span className="font-bold text-slate-900 block">{sale.invoiceNumber}</span>
+                                <span className="text-[10px] text-slate-400 block">
+                                  {new Date(sale.timestamp).toLocaleDateString()}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-sans">
+                                <span className="font-bold text-slate-900 block truncate max-w-[150px]">
+                                  {sale.customerName || 'Walk-in Cash Buyer'}
+                                </span>
+                                {sale.customerSerial && (
+                                  <span className="text-[10px] font-mono text-slate-500 block">
+                                    {sale.customerSerial}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 font-bold text-slate-900">
+                                {formatNpr(sale.grandTotal)}
+                              </td>
+                              <td className="py-2.5 px-3 text-emerald-700 font-bold">
+                                {formatNpr(alreadyPaid)}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 font-bold ${
+                                  due > 0 ? 'text-rose-600' : 'text-slate-400'
+                                }`}
+                              >
+                                {formatNpr(due)}
+                              </td>
+                              <td className="py-2.5 px-3 font-sans">
+                                {sale.paymentStatus === 'paid' ? (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    Paid in Full
+                                  </span>
+                                ) : sale.paymentStatus === 'partial' ? (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                    Partial Paid
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                    Unpaid
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                {sale.paymentReference ? (
+                                  <span className="text-slate-700 font-mono text-[11px] block truncate max-w-[140px]">
+                                    {sale.paymentReference}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 text-[10px]">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-sans">
+                                {due > 0 ? (
+                                  <button
+                                    onClick={() => handleOpenPaymentModal(sale)}
+                                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                  >
+                                    Record Payment
+                                  </button>
+                                ) : (
+                                  <span className="text-emerald-700 text-xs font-semibold">Settled</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* --------------------------------------------------------------------- */}
-      {/* C/B/F LIMITS CONFIGURATION MODAL                                      */}
-      {/* --------------------------------------------------------------------- */}
-      {isCbfModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-bold text-slate-900">Configure C / B / F Category Limits</h3>
+      {/* MODAL: Customer Profile & Order History Drawer */}
+      {selectedCustomerDetails && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider font-mono">
+                  {selectedCustomerDetails.serialNumber}
+                </span>
+                <h3 className="text-lg font-black text-slate-900 mt-0.5">
+                  {selectedCustomerDetails.name}
+                </h3>
+              </div>
               <button
-                onClick={() => setIsCbfModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 font-bold text-lg cursor-pointer"
+                onClick={() => setSelectedCustomerDetails(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
               >
-                &times;
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            {cbfSaveMsg && (
-              <div
-                className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                  cbfSaveMsg.includes('success')
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-rose-50 text-rose-800 border border-rose-200'
-                }`}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Category Tier</span>
+                <strong className="text-slate-900 text-sm">Tier {selectedCustomerDetails.category}</strong>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Phone</span>
+                <strong className="text-slate-900 text-sm font-mono">{selectedCustomerDetails.phone || '—'}</strong>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl">
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">City / Location</span>
+                <strong className="text-slate-900 text-sm">{selectedCustomerDetails.city || 'Kathmandu'}</strong>
+              </div>
+            </div>
+
+            {/* Financial Overview */}
+            {(() => {
+              const fin = customerFinancialMap.get(selectedCustomerDetails.id) || {
+                totalBilled: 0,
+                totalPaid: 0,
+                balanceDue: 0,
+                ordersCount: 0,
+                invoicesCount: 0,
+              };
+              return (
+                <div className="p-4 bg-slate-900 text-white rounded-xl space-y-2">
+                  <div className="text-xs font-bold text-amber-400 uppercase tracking-wider">
+                    Authoritative Financial Summary
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-xs font-mono pt-1">
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Total Billed</span>
+                      <strong className="text-base text-white">{formatNpr(fin.totalBilled)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Total Paid</span>
+                      <strong className="text-base text-emerald-400">{formatNpr(fin.totalPaid)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Balance Due</span>
+                      <strong className="text-base text-rose-400">{formatNpr(fin.balanceDue)}</strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Quick Actions */}
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <div className="flex items-center gap-2">
+                {selectedCustomerDetails.approvalStatus === 'pending' ? (
+                  <button
+                    onClick={() => {
+                      handleApprove(selectedCustomerDetails);
+                      setSelectedCustomerDetails(null);
+                    }}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Approve Customer
+                  </button>
+                ) : selectedCustomerDetails.status === 'suspended' ? (
+                  <button
+                    onClick={() => {
+                      handleReactivate(selectedCustomerDetails);
+                      setSelectedCustomerDetails(null);
+                    }}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Reactivate Account
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      handleSuspend(selectedCustomerDetails);
+                      setSelectedCustomerDetails(null);
+                    }}
+                    className="px-4 py-2 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Suspend Access
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => setSelectedCustomerDetails(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
               >
-                {cbfSaveMsg.includes('success') ? <Check className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
-                <span>{cbfSaveMsg}</span>
-              </div>
-            )}
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-            <form onSubmit={handleSaveCbfAmounts} className="space-y-4 text-xs">
+      {/* MODAL: Record Bill Payment */}
+      {paymentTargetSale && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <label className="block font-bold text-amber-900 mb-1">
-                  Category C Amount Limit (NPR)
+                <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider font-mono">
+                  Settle Invoice #{paymentTargetSale.invoiceNumber}
+                </span>
+                <h3 className="text-base font-bold text-slate-900">Record Confirmed Payment</h3>
+              </div>
+              <button
+                onClick={() => setPaymentTargetSale(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePayment} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Payment Amount (NPR) *
                 </label>
                 <input
                   type="number"
-                  min="0"
-                  step="1000"
-                  placeholder="Leave empty for Not Configured"
-                  value={cbfInputs.C}
-                  onChange={(e) => setCbfInputs({ ...cbfInputs, C: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  required
+                  min={1}
+                  max={paymentTargetSale.grandTotal}
+                  value={payAmountInput}
+                  onChange={(e) => setPayAmountInput(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono text-slate-900 focus:ring-2 focus:ring-slate-900 focus:outline-none"
                 />
-                <p className="text-[11px] text-slate-400 mt-0.5">Top-tier wholesale credit & allocation limit</p>
               </div>
 
               <div>
-                <label className="block font-bold text-blue-900 mb-1">
-                  Category B Amount Limit (NPR)
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Payment Method *
                 </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1000"
-                  placeholder="Leave empty for Not Configured"
-                  value={cbfInputs.B}
-                  onChange={(e) => setCbfInputs({ ...cbfInputs, B: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-                <p className="text-[11px] text-slate-400 mt-0.5">Standard wholesale regular buyer limit</p>
+                <select
+                  value={payMethodInput}
+                  onChange={(e) => setPayMethodInput(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                >
+                  <option value="fonepay_qr">Fonepay QR (Confirmed Scan)</option>
+                  <option value="bank_transfer">Bank Transfer / ConnectIPS</option>
+                  <option value="cash">Counter Cash Receipt</option>
+                  <option value="cheque">Bank Cheque Voucher</option>
+                </select>
               </div>
 
               <div>
-                <label className="block font-bold text-emerald-900 mb-1">
-                  Category F Amount Limit (NPR)
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Payment Reference / Voucher ID *
                 </label>
                 <input
-                  type="number"
-                  min="0"
-                  step="1000"
-                  placeholder="Leave empty for Not Configured"
-                  value={cbfInputs.F}
-                  onChange={(e) => setCbfInputs({ ...cbfInputs, F: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  type="text"
+                  required
+                  value={payRefInput}
+                  onChange={(e) => setPayRefInput(e.target.value)}
+                  placeholder="e.g. FONEPAY-982312 or CIPS-004812"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-slate-900 focus:outline-none"
                 />
-                <p className="text-[11px] text-slate-400 mt-0.5">Trial entry-level wholesale limit</p>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Settlement Notes
+                </label>
+                <input
+                  type="text"
+                  value={payNotesInput}
+                  onChange={(e) => setPayNotesInput(e.target.value)}
+                  placeholder="e.g. Received partial 50% advance for festive consignment"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setIsCbfModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 font-semibold rounded-xl hover:bg-slate-50 cursor-pointer"
+                  onClick={() => setPaymentTargetSale(null)}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl cursor-pointer shadow-xs"
+                  disabled={isSubmittingPay}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs disabled:opacity-50"
                 >
-                  Save Limits
+                  {isSubmittingPay ? 'Recording...' : 'Confirm & Save Payment'}
                 </button>
               </div>
             </form>

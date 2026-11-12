@@ -5,7 +5,8 @@
 
 import React, { useState, useRef, useEffect, useId, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
-import { ClothingProduct, ProductVariant, SaleLineItem, CashSale } from '../../db/indexedDb';
+import { ClothingProduct, ProductVariant, SaleLineItem, CashSale, CentralOrder, CustomerCategory } from '../../db/indexedDb';
+import { safeStorage } from '../../utils/safeStorage';
 import { useDebounce } from '../../hooks/useDebounce';
 import {
   Search,
@@ -22,16 +23,27 @@ import {
   ArrowRight,
   Sparkles,
   Users,
+  PauseCircle,
+  PlayCircle,
+  XCircle,
+  Download,
+  Image as ImageIcon,
 } from 'lucide-react';
 
-export const CashBillingPos: React.FC = () => {
+interface CashBillingPosProps {
+  initialOrderToBill?: CentralOrder | null;
+}
+
+export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBill }) => {
   const {
     products,
     sales,
     customers,
     settings,
+    centralOrders,
     processCashSale,
     reverseSale,
+    saveCentralOrder,
   } = useClothingWholesale();
 
   // Search and Variant Picker State
@@ -41,11 +53,33 @@ export const CashBillingPos: React.FC = () => {
   const [itemQuantity, setItemQuantity] = useState<number>(1);
   const [itemDiscount, setItemDiscount] = useState<number>(0);
 
+  // Load Approved Central Order into Current Cash Bill State
+  const [isLoadOrderOpen, setIsLoadOrderOpen] = useState(false);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [linkedOrder, setLinkedOrder] = useState<CentralOrder | null>(null);
+  const [customerCategory, setCustomerCategory] = useState<CustomerCategory | undefined>();
+  const [customerSerial, setCustomerSerial] = useState<string | undefined>();
+
+  // Held Bills & Partial Payment State
+  const [heldBills, setHeldBills] = useState<any[]>(() => {
+    try {
+      const saved = safeStorage.getItem('wbms_held_bills');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isResumeModalOpen, setIsResumeModalOpen] = useState(false);
+  const [paymentMode, setPaymentMode] = useState<'full' | 'partial'>('full');
+  const [partialAmountInput, setPartialAmountInput] = useState<string>('');
+
   // Cart / Bill Line Items
   const [billItems, setBillItems] = useState<SaleLineItem[]>([]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [billNotes, setBillNotes] = useState('');
+  const [customerSearchInput, setCustomerSearchInput] = useState('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
 
   // Cash Payment Calculation
   const [cashReceivedInput, setCashReceivedInput] = useState<string>('');
@@ -62,15 +96,46 @@ export const CashBillingPos: React.FC = () => {
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
-  // Calculate bill totals
+  // Autocomplete matching customers
+  const matchingCustomers = useMemo(() => {
+    const q = customerSearchInput.trim().toLowerCase();
+    if (!q) return [];
+    return customers
+      .filter((c) => {
+        if (c.status === 'inactive' || c.approvalStatus === 'rejected') return false;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          (c.businessName && c.businessName.toLowerCase().includes(q)) ||
+          (c.serialNumber && c.serialNumber.toLowerCase().includes(q)) ||
+          (c.fourDigitCode && c.fourDigitCode.includes(q)) ||
+          (c.phone && c.phone.includes(q))
+        );
+      })
+      .slice(0, 8);
+  }, [customers, customerSearchInput]);
+
+  // Calculate bill totals supporting product-specific GST/VAT rates
   const subtotal = billItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const taxRate = settings.taxEnabled ? settings.defaultVatPercent : 0;
-  const taxAmount = (subtotal * taxRate) / 100;
+  const taxAmount = settings.taxEnabled
+    ? billItems.reduce((sum, item) => {
+        const prod = products.find((p) => p.id === item.productId);
+        const itemTaxRate = prod?.gstRate !== undefined ? prod.gstRate : settings.defaultVatPercent;
+        return sum + (item.lineTotal * itemTaxRate) / 100;
+      }, 0)
+    : 0;
+  const effectiveTaxRate = subtotal > 0 ? (taxAmount / subtotal) * 100 : settings.defaultVatPercent;
   const grandTotal = Math.round(subtotal + taxAmount);
 
   const cashReceived = parseFloat(cashReceivedInput) || 0;
   const changeReturned = Math.max(0, cashReceived - grandTotal);
-  const isCashSufficient = cashReceived >= grandTotal && grandTotal > 0;
+
+  const partialAmount = parseFloat(partialAmountInput) || 0;
+  const remainingBalance = paymentMode === 'partial' ? Math.max(0, grandTotal - partialAmount) : 0;
+
+  const isCashSufficient =
+    paymentMode === 'full'
+      ? cashReceived >= grandTotal && grandTotal > 0
+      : grandTotal > 0 && partialAmount >= 0;
 
   // Next invoice number preview
   const nextInvoiceNumber = `${settings.invoicePrefix}${String(sales.length + 1001).padStart(5, '0')}`;
@@ -248,6 +313,197 @@ export const CashBillingPos: React.FC = () => {
     setBillItems((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const filteredCentralOrders = useMemo(() => {
+    // Strictly filter: Only approved central orders can reach POS billing
+    return centralOrders
+      .filter((ord) => ord.status === 'Approved')
+      .filter((ord) => {
+        const q = orderSearchQuery.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          ord.orderNumber.toLowerCase().includes(q) ||
+          ord.userNumber.toLowerCase().includes(q) ||
+          ord.customerName.toLowerCase().includes(q) ||
+          ord.businessName.toLowerCase().includes(q)
+        );
+      });
+  }, [centralOrders, orderSearchQuery]);
+
+  const handleLoadOrder = (order: CentralOrder) => {
+    if (order.status !== 'Approved') {
+      setPosError(
+        `Order #${order.orderNumber} cannot be billed. Only orders with "Approved" status can reach POS billing. Current status: "${order.status}".`
+      );
+      return;
+    }
+
+    setCustomerName(order.businessName ? `${order.customerName} (${order.businessName})` : order.customerName);
+    setCustomerPhone(order.contactPhone || '');
+    setCustomerCategory(order.customerCategory);
+    setCustomerSerial(order.userNumber);
+    setBillNotes(`Loaded from Central Order #${order.orderNumber} (User: ${order.userNumber})`);
+    setLinkedOrder(order);
+
+    const newBillItems: SaleLineItem[] = [];
+    const stockWarnings: string[] = [];
+
+    for (const ordItem of order.items) {
+      let matchedProd = products.find((p) => p.id === ordItem.productId || p.sku === ordItem.sku);
+      if (!matchedProd) {
+        matchedProd = products.find((p) => p.name.toLowerCase() === ordItem.productName.toLowerCase());
+      }
+
+      if (!matchedProd) {
+        stockWarnings.push(`Product "${ordItem.productName}" not found in current inventory.`);
+        continue;
+      }
+
+      let matchedVar = matchedProd.variants.find((v) => v.id === ordItem.variantId);
+      if (!matchedVar) {
+        matchedVar = matchedProd.variants.find(
+          (v) =>
+            v.size.toLowerCase() === ordItem.size.toLowerCase() &&
+            v.color.toLowerCase() === ordItem.color.toLowerCase()
+        );
+      }
+      if (!matchedVar && matchedProd.variants.length > 0) {
+        matchedVar = matchedProd.variants[0];
+      }
+
+      const qty = ordItem.approvedQuantity || ordItem.requestedQuantity;
+      if (matchedVar && matchedVar.stock < qty) {
+        stockWarnings.push(
+          `"${matchedProd.name}" (${matchedVar.size}/${matchedVar.color}) available: ${matchedVar.stock} pcs, order requested: ${qty} pcs.`
+        );
+      }
+
+      const unitPrice = ordItem.unitPrice || matchedProd.sellingPrice;
+      newBillItems.push({
+        productId: matchedProd.id,
+        variantId: matchedVar?.id || 'v-gen',
+        productName: matchedProd.name,
+        sku: matchedVar?.sku || matchedProd.sku,
+        size: matchedVar?.size || ordItem.size,
+        color: matchedVar?.color || ordItem.color,
+        design: ordItem.designStyleCode,
+        unit: ordItem.unit || matchedProd.unit,
+        unitPrice,
+        quantity: qty,
+        discount: 0,
+        lineTotal: qty * unitPrice,
+        purchaseCostAtSale: matchedProd.purchaseCost,
+        imageUrl: matchedProd.imageUrl,
+      });
+    }
+
+    if (stockWarnings.length > 0) {
+      setPosError(stockWarnings.join(' · '));
+    } else {
+      setPosError(null);
+    }
+
+    setBillItems(newBillItems);
+    setIsLoadOrderOpen(false);
+  };
+
+  useEffect(() => {
+    if (initialOrderToBill) {
+      if (initialOrderToBill.status !== 'Approved') {
+        setPosError(
+          `Order #${initialOrderToBill.orderNumber} cannot be billed. Only orders with "Approved" status can reach POS billing.`
+        );
+        return;
+      }
+      handleLoadOrder(initialOrderToBill);
+    }
+  }, [initialOrderToBill]);
+
+  const handleHoldBill = () => {
+    if (billItems.length === 0) return;
+    const newHeld = {
+      id: `hold-${Date.now()}`,
+      savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      billItems,
+      customerName,
+      customerPhone,
+      customerSerial,
+      customerCategory,
+      billNotes,
+      cashReceivedInput,
+      paymentMode,
+      partialAmountInput,
+      total: grandTotal,
+    };
+    const updated = [newHeld, ...heldBills];
+    setHeldBills(updated);
+    safeStorage.setItem('wbms_held_bills', JSON.stringify(updated));
+    setBillItems([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerSerial(undefined);
+    setCustomerCategory(undefined);
+    setCashReceivedInput('');
+    setPartialAmountInput('');
+    setBillNotes('');
+    setLinkedOrder(null);
+  };
+
+  const handleResumeBill = (held: any) => {
+    // Live stock revalidation for all items in held bill
+    const stockAlerts: string[] = [];
+    for (const it of held.billItems || []) {
+      const prod = products.find((p) => p.id === it.productId);
+      const v = prod?.variants.find((vr) => vr.id === it.variantId);
+      const available = v ? v.stock : 0;
+      if (available < it.quantity) {
+        stockAlerts.push(
+          `"${it.productName}" (${it.size}/${it.color}) available: ${available} pcs, held bill has: ${it.quantity} pcs.`
+        );
+      }
+    }
+
+    if (stockAlerts.length > 0) {
+      setPosError(`Stock revalidation notice on resumed bill: ${stockAlerts.join(' · ')}`);
+    } else {
+      setPosError(null);
+    }
+
+    setBillItems(held.billItems);
+    setCustomerName(held.customerName || '');
+    setCustomerPhone(held.customerPhone || '');
+    setCustomerSerial(held.customerSerial);
+    setCustomerCategory(held.customerCategory);
+    setBillNotes(held.billNotes || '');
+    setCashReceivedInput(held.cashReceivedInput || '');
+    setPaymentMode(held.paymentMode || 'full');
+    setPartialAmountInput(held.partialAmountInput || '');
+    const updated = heldBills.filter((h) => h.id !== held.id);
+    setHeldBills(updated);
+    safeStorage.setItem('wbms_held_bills', JSON.stringify(updated));
+    setIsResumeModalOpen(false);
+  };
+
+  const handleDiscardHeldBill = (id: string) => {
+    const updated = heldBills.filter((h) => h.id !== id);
+    setHeldBills(updated);
+    safeStorage.setItem('wbms_held_bills', JSON.stringify(updated));
+  };
+
+  const handleCancelBill = () => {
+    if (billItems.length === 0) return;
+    if (confirm('Cancel this bill and discard all current items?')) {
+      setBillItems([]);
+      setCustomerName('');
+      setCustomerPhone('');
+      setCustomerSerial(undefined);
+      setCustomerCategory(undefined);
+      setCashReceivedInput('');
+      setPartialAmountInput('');
+      setBillNotes('');
+      setLinkedOrder(null);
+    }
+  };
+
   const handleCompleteCashSale = async () => {
     if (billItems.length === 0) {
       setPosError('No items in the bill.');
@@ -255,7 +511,11 @@ export const CashBillingPos: React.FC = () => {
     }
 
     if (!isCashSufficient) {
-      setPosError(`Cash received (${settings.currency} ${cashReceived}) is less than total (${settings.currency} ${grandTotal}).`);
+      if (paymentMode === 'full') {
+        setPosError(`Cash received (${settings.currency} ${cashReceived}) is less than total (${settings.currency} ${grandTotal}).`);
+      } else {
+        setPosError('Please enter a valid partial payment amount.');
+      }
       return;
     }
 
@@ -263,32 +523,53 @@ export const CashBillingPos: React.FC = () => {
     setIsSubmitting(true);
     setPosError(null);
 
+    const amountPaid = paymentMode === 'full' ? grandTotal : partialAmount;
+    const balanceDue = Math.max(0, grandTotal - amountPaid);
+    const paymentStatus = balanceDue === 0 ? ('paid' as const) : amountPaid === 0 ? ('unpaid' as const) : ('partial' as const);
+
     const salePayload = {
       invoiceNumber: nextInvoiceNumber,
       items: billItems,
       subtotal,
       discountTotal: billItems.reduce((sum, item) => sum + item.discount * item.quantity, 0),
-      taxRatePercent: taxRate,
-      taxAmount,
+      taxRatePercent: Number(effectiveTaxRate.toFixed(2)),
+      taxAmount: Math.round(taxAmount),
       grandTotal,
-      cashReceived,
-      changeReturned,
+      cashReceived: paymentMode === 'full' ? cashReceived : amountPaid,
+      changeReturned: paymentMode === 'full' ? changeReturned : 0,
       paymentMethod: 'cash' as const,
+      paymentStatus,
+      amountPaid,
       customerName: customerName.trim() || 'Walk-in Buyer',
       customerPhone: customerPhone.trim() || undefined,
-      notes: billNotes.trim() || undefined,
+      customerCategory,
+      customerSerial,
+      orderId: linkedOrder?.id,
+      orderNumber: linkedOrder?.orderNumber,
+      billingCounterId: 'POS-MAIN-01',
+      notes:
+        balanceDue > 0
+          ? `${billNotes.trim() ? billNotes + ' | ' : ''}Partial Payment: Paid NPR ${amountPaid.toLocaleString('en-IN')}, Remaining Balance Due: NPR ${balanceDue.toLocaleString('en-IN')}`
+          : billNotes.trim() || undefined,
     };
 
     const res = await processCashSale(salePayload);
     setIsSubmitting(false);
 
     if (res.success && res.sale) {
+      if (linkedOrder) {
+        setLinkedOrder(null);
+      }
+
       setActiveReceiptSale(res.sale);
       // Clear bill
       setBillItems([]);
       setCashReceivedInput('');
+      setPartialAmountInput('');
       setCustomerName('');
       setCustomerPhone('');
+      setCustomerCategory(undefined);
+      setCustomerSerial(undefined);
       setBillNotes('');
     } else {
       setPosError(res.error || 'Failed to complete cash sale.');
@@ -381,14 +662,24 @@ export const CashBillingPos: React.FC = () => {
                     : 'border-slate-200'
                 }`}
               >
-                <div>
-                  <div className="flex justify-between items-start text-[11px] text-slate-500 mb-1">
-                    <span className="font-mono font-bold text-slate-700">{prod.sku}</span>
-                    <span className="text-slate-600">{prod.category}</span>
+                <div className="flex gap-2.5 items-start">
+                  <div className="w-12 h-12 rounded-lg bg-slate-100 overflow-hidden shrink-0 border border-slate-200 shadow-2xs">
+                    <img
+                      src={prod.imageUrl || 'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=120&q=80'}
+                      alt={prod.name}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
                   </div>
-                  <h3 className="text-xs font-bold text-slate-900 line-clamp-1">{prod.name}</h3>
-                  <div className="text-[11px] text-slate-500 mt-1">
-                    Available: <strong className="font-mono text-emerald-700">{prod.totalStock} {prod.unit}</strong>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex justify-between items-start text-[10px] text-slate-500 mb-0.5">
+                      <span className="font-mono font-bold text-slate-700">{prod.sku}</span>
+                      <span className="text-slate-500 truncate max-w-[85px]">{prod.category}</span>
+                    </div>
+                    <h3 className="text-xs font-bold text-slate-900 line-clamp-1">{prod.name}</h3>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      Stock: <strong className="font-mono text-emerald-700">{prod.totalStock} {prod.unit}</strong>
+                    </div>
                   </div>
                 </div>
 
@@ -507,47 +798,172 @@ export const CashBillingPos: React.FC = () => {
 
         {/* Right Column: Active Bill Workspace (5 cols) */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Current Cash Bill</h2>
               <span className="text-[11px] text-slate-500 font-mono">Invoice #{nextInvoiceNumber}</span>
             </div>
-            {billItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                onClick={() => setBillItems([])}
-                className="text-xs text-rose-600 hover:text-rose-700 underline font-semibold"
+                type="button"
+                onClick={() => setIsLoadOrderOpen(true)}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 rounded-lg text-[11px] font-bold cursor-pointer transition-colors shadow-2xs"
+                title="Load Approved Order into Current Cash Bill"
               >
-                Clear Bill
+                <FileText className="w-3.5 h-3.5 text-amber-700" />
+                <span>Load Order</span>
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={handleHoldBill}
+                disabled={billItems.length === 0}
+                className="flex items-center gap-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                title="Hold current bill to serve another customer"
+              >
+                <PauseCircle className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Hold</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsResumeModalOpen(true)}
+                disabled={heldBills.length === 0}
+                className="flex items-center gap-1 px-2 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors relative"
+                title="Resume a held bill"
+              >
+                <PlayCircle className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Resume</span>
+                {heldBills.length > 0 && (
+                  <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[9px] font-bold flex items-center justify-center">
+                    {heldBills.length}
+                  </span>
+                )}
+              </button>
+
+              {billItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCancelBill}
+                  className="flex items-center gap-1 px-2 py-1.5 text-[11px] text-rose-600 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer border border-transparent hover:border-rose-200"
+                  title="Cancel and discard current bill"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Linked Order Banner */}
+          {linkedOrder && (
+            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="w-4 h-4 text-amber-700 shrink-0" />
+                <div className="truncate">
+                  <span className="font-bold text-amber-950">Loaded Order #{linkedOrder.orderNumber}</span>
+                  <span className="text-[11px] text-amber-800 ml-1.5 font-mono">
+                    ({linkedOrder.userNumber} · Cat {linkedOrder.customerCategory})
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkedOrder(null)}
+                className="text-amber-700 hover:text-rose-700 font-bold p-1 cursor-pointer"
+                title="Unlink order from this bill"
+              >
+                &times;
+              </button>
+            </div>
+          )}
 
           {/* Customer Selection & Details */}
           <div className="space-y-2 text-xs">
-            {customers.length > 0 && (
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-1">
+            {/* Live Autocomplete Search Input */}
+            <div className="relative">
+              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center justify-between">
+                <span className="flex items-center gap-1">
                   <Users className="w-3 h-3 text-slate-400" />
-                  <span>Select Wholesale Client (Optional)</span>
-                </label>
-                <select
+                  <span>Wholesale Customer Lookup (Name / Serial / Phone)</span>
+                </span>
+                {customerSerial && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerName('');
+                      setCustomerPhone('');
+                      setCustomerSerial(undefined);
+                      setCustomerCategory(undefined);
+                      setCustomerSearchInput('');
+                    }}
+                    className="text-[10px] text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Reset to Walk-in
+                  </button>
+                )}
+              </label>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={customerSearchInput}
                   onChange={(e) => {
-                    const cust = customers.find((c) => c.id === e.target.value);
-                    if (cust) {
-                      setCustomerName(cust.businessName ? `${cust.name} (${cust.businessName})` : cust.name);
-                      setCustomerPhone(cust.phone || '');
-                    }
+                    setCustomerSearchInput(e.target.value);
+                    setIsCustomerDropdownOpen(true);
                   }}
-                  defaultValue=""
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-900"
-                >
-                  <option value="">-- Choose from Customer Directory --</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.businessName ? `(${c.businessName})` : ''} · {c.phone}
-                    </option>
+                  onFocus={() => {
+                    if (customerSearchInput.trim()) setIsCustomerDropdownOpen(true);
+                  }}
+                  placeholder="Type serial (e.g. C-0001, 8821), name, or phone..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-900 font-mono"
+                />
+              </div>
+
+              {/* Floating Autocomplete Results Dropdown */}
+              {isCustomerDropdownOpen && matchingCustomers.length > 0 && (
+                <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto divide-y divide-slate-100">
+                  {matchingCustomers.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setCustomerName(c.businessName ? `${c.name} (${c.businessName})` : c.name);
+                        setCustomerPhone(c.phone || '');
+                        setCustomerSerial(c.serialNumber || (c as any).userNumber || undefined);
+                        setCustomerCategory(c.category || undefined);
+                        setCustomerSearchInput(`[${c.serialNumber || '—'}] ${c.name}`);
+                        setIsCustomerDropdownOpen(false);
+                      }}
+                      className="w-full text-left p-2 hover:bg-indigo-50/70 transition-colors flex items-center justify-between gap-2 text-xs cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {c.name} {c.businessName && <span className="font-normal text-slate-500">({c.businessName})</span>}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {c.phone ? `Ph: ${c.phone} · ` : ''}Code: {c.fourDigitCode || '—'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                          {c.serialNumber || 'NO-SERIAL'}
+                        </span>
+                        <span className="font-bold text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                          Tier {c.category}
+                        </span>
+                      </div>
+                    </button>
                   ))}
-                </select>
+                </div>
+              )}
+            </div>
+
+            {customerSerial && (
+              <div className="px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-[11px] text-indigo-900 flex items-center justify-between font-mono">
+                <span>Serial: <strong>{customerSerial}</strong></span>
+                <span>Active Tier: <strong>Tier {customerCategory || 'C'}</strong></span>
               </div>
             )}
 
@@ -640,11 +1056,30 @@ export const CashBillingPos: React.FC = () => {
               </span>
             </div>
             {settings.taxEnabled && (
-              <div className="flex justify-between text-slate-600">
-                <span>VAT ({settings.defaultVatPercent}%):</span>
-                <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {settings.currency} {taxAmount.toLocaleString('en-IN')}
-                </span>
+              <div className="space-y-1 text-slate-600">
+                <div className="flex justify-between">
+                  <span>
+                    VAT/GST ({Number(effectiveTaxRate.toFixed(1))}%
+                    {billItems.some((it) => {
+                      const p = products.find((pr) => pr.id === it.productId);
+                      return p?.gstRate !== undefined && p.gstRate !== settings.defaultVatPercent;
+                    })
+                      ? ' avg'
+                      : ''}
+                    ):
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {settings.currency} {Math.round(taxAmount).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                {taxAmount > 0 && (
+                  <div className="flex justify-between text-[10px] text-slate-400 pl-2">
+                    <span>CGST (50%) + SGST (50%):</span>
+                    <span className="font-mono tabular-nums">
+                      {settings.currency} {Math.round(taxAmount / 2).toLocaleString('en-IN')} + {settings.currency} {Math.round(taxAmount / 2).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
             <div className="pt-2 border-t border-slate-200 flex justify-between text-sm font-bold text-slate-900">
@@ -655,59 +1090,114 @@ export const CashBillingPos: React.FC = () => {
             </div>
           </div>
 
-          {/* Cash Payment Calculation Block */}
+          {/* Payment Mode & Settlement Block */}
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <DollarSign className="w-4 h-4 text-amber-700" />
-                <span>Cash Payment Calculator</span>
+                <span>Payment & Settlement</span>
               </span>
-              <span className="text-[10px] font-bold uppercase text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded">
-                Cash Sales Only
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Cash Received ({settings.currency}) *
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={cashReceivedInput}
-                  onChange={(e) => setCashReceivedInput(e.target.value)}
-                  placeholder="Enter cash amount received..."
-                  className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-              </div>
-
-              {/* Quick Cash Buttons */}
-              <div className="flex flex-wrap gap-1 mt-1.5">
-                {[grandTotal, Math.ceil(grandTotal / 500) * 500, Math.ceil(grandTotal / 1000) * 1000]
-                  .filter((v, i, arr) => v > 0 && arr.indexOf(v) === i)
-                  .map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setCashReceivedInput(String(amt))}
-                      className="px-2 py-0.5 bg-white border border-amber-300 hover:bg-amber-100 rounded text-[11px] font-mono text-slate-800 font-semibold"
-                    >
-                      Exact {settings.currency} {amt.toLocaleString('en-IN')}
-                    </button>
-                  ))}
+              <div className="flex bg-amber-200/60 p-0.5 rounded-lg border border-amber-300">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode('full')}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                    paymentMode === 'full' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  Full Cash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode('partial')}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                    paymentMode === 'partial' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  Partial / Advance
+                </button>
               </div>
             </div>
 
-            <div className="flex justify-between items-center text-xs pt-2 border-t border-amber-200/60">
-              <span className="text-slate-700 font-semibold">Change to Return:</span>
-              <span className={`text-base font-mono font-bold tabular-nums ${
-                changeReturned > 0 ? 'text-emerald-700' : 'text-slate-800'
-              }`}>
-                {settings.currency} {changeReturned.toLocaleString('en-IN')}
-              </span>
-            </div>
+            {paymentMode === 'full' ? (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Cash Received ({settings.currency}) *
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={cashReceivedInput}
+                    onChange={(e) => setCashReceivedInput(e.target.value)}
+                    placeholder="Enter cash amount received..."
+                    className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+
+                {/* Quick Cash Buttons */}
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {[grandTotal, Math.ceil(grandTotal / 500) * 500, Math.ceil(grandTotal / 1000) * 1000]
+                    .filter((v, i, arr) => v > 0 && arr.indexOf(v) === i)
+                    .map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setCashReceivedInput(String(amt))}
+                        className="px-2 py-0.5 bg-white border border-amber-300 hover:bg-amber-100 rounded text-[11px] font-mono text-slate-800 font-semibold cursor-pointer"
+                      >
+                        Exact {settings.currency} {amt.toLocaleString('en-IN')}
+                      </button>
+                    ))}
+                </div>
+
+                <div className="flex justify-between items-center text-xs pt-2 mt-2 border-t border-amber-200/60">
+                  <span className="text-slate-700 font-semibold">Change to Return:</span>
+                  <span className={`text-base font-mono font-bold tabular-nums ${
+                    changeReturned > 0 ? 'text-emerald-700' : 'text-slate-800'
+                  }`}>
+                    {settings.currency} {changeReturned.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Advance / Partial Cash Received ({settings.currency})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={grandTotal}
+                    step="any"
+                    value={partialAmountInput}
+                    onChange={(e) => setPartialAmountInput(e.target.value)}
+                    placeholder="Enter advance amount..."
+                    className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div className="p-2.5 bg-amber-100/70 border border-amber-300 rounded-lg space-y-1 text-xs">
+                  <div className="flex justify-between text-slate-700">
+                    <span>Invoice Total:</span>
+                    <span className="font-mono font-semibold">{settings.currency} {grandTotal.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-800 font-semibold">
+                    <span>Cash Received Now:</span>
+                    <span className="font-mono font-bold">{settings.currency} {partialAmount.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between pt-1 border-t border-amber-200 text-rose-800 font-bold">
+                    <span>Outstanding Balance Due:</span>
+                    <span className="font-mono text-sm">{settings.currency} {remainingBalance.toLocaleString('en-IN')}</span>
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-600">
+                  The remaining balance of <strong>NPR {remainingBalance.toLocaleString('en-IN')}</strong> will remain on the customer account record for settlement.
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Complete Cash Sale Button */}
@@ -1026,6 +1516,196 @@ export const CashBillingPos: React.FC = () => {
                 className="px-4 py-1.5 bg-rose-600 text-white rounded text-xs font-bold hover:bg-rose-700"
               >
                 Confirm Refund & Restore Stock
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Load Approved Order Modal */}
+      {isLoadOrderOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-amber-400" />
+                  <span>Load Approved Order into Current Cash Bill</span>
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Search by Order ID, User ID, or Customer Name to populate bill for final review and payment
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsLoadOrderOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-200 bg-slate-50">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={orderSearchQuery}
+                  onChange={(e) => setOrderSearchQuery(e.target.value)}
+                  placeholder="Search by Order # (e.g. ORD-2026-00101), User Number (e.g. C-0001), or Buyer Name..."
+                  className="w-full bg-white border border-slate-300 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {filteredCentralOrders.length === 0 ? (
+                <div className="text-center py-10 text-slate-400 text-xs">
+                  No orders matching search query. Customer orders appear here once submitted.
+                </div>
+              ) : (
+                filteredCentralOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-3.5 bg-white border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <strong className="font-mono text-slate-900 text-xs font-bold">{ord.orderNumber}</strong>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            ord.status === 'Approved'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : ord.status === 'Billed'
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {ord.status}
+                        </span>
+                        <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono font-bold">
+                          Cat {ord.customerCategory}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-700 font-medium">
+                        {ord.businessName} · Buyer: {ord.customerName} (User: {ord.userNumber})
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {ord.items.length} line items · Grand Total: {settings.currency} {ord.grandTotal.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleLoadOrder(ord)}
+                      className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl self-end sm:self-center cursor-pointer transition-colors shadow-2xs"
+                    >
+                      Load into Bill &rarr;
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="p-3 bg-slate-100 border-t border-slate-200 flex justify-between items-center text-xs text-slate-600">
+              <span>Variant inventory is deducted when the Cash Bill is finalized.</span>
+              <button
+                type="button"
+                onClick={() => setIsLoadOrderOpen(false)}
+                className="px-3 py-1 bg-white border border-slate-300 rounded-lg font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: RESUME HELD BILL */}
+      {/* ========================================================================= */}
+      {isResumeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <PlayCircle className="w-4 h-4 text-amber-400" />
+                  <span>Resume Held Cash Bill ({heldBills.length})</span>
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Select a previously held bill to restore it to the checkout counter.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsResumeModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {heldBills.length === 0 ? (
+                <div className="text-center py-10 text-slate-400 text-xs">
+                  No held bills on this counter.
+                </div>
+              ) : (
+                heldBills.map((held) => (
+                  <div
+                    key={held.id}
+                    className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <strong className="text-slate-900 text-xs font-bold">
+                          {held.customerName || 'Walk-in Buyer'}
+                        </strong>
+                        {held.customerSerial && (
+                          <span className="text-[10px] bg-indigo-100 text-indigo-800 font-mono px-1.5 py-0.5 rounded font-bold">
+                            {held.customerSerial}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-400 font-mono">Held at {held.savedAt}</span>
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        {held.billItems.length} items: {held.billItems.map((i: any) => `${i.productName} (×${i.quantity})`).join(', ')}
+                      </div>
+                      <div className="text-xs font-mono font-bold text-slate-900">
+                        Total: {settings.currency} {held.total.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleResumeBill(held)}
+                        className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg cursor-pointer transition-colors"
+                      >
+                        Resume Bill
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDiscardHeldBill(held.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer hover:bg-rose-50"
+                        title="Discard held bill"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="p-3 bg-slate-100 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsResumeModalOpen(false)}
+                className="px-3.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

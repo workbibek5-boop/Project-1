@@ -194,6 +194,8 @@ export interface CustomerProfile {
   licenseNumber?: string;
   category: CustomerCategory;
   status: AccountStatus;
+  serialNumber?: string;
+  fourDigitCode?: string;
   createdAt: string;
   updatedAt?: string;
   staffNotes?: string;
@@ -215,6 +217,17 @@ export type GarmentCategory =
   | 'Traditional & Kurtis'
   | 'Jackets & Outerwear';
 
+export interface ProductVariant {
+  id: string;
+  size: string;
+  color: string;
+  design?: string;
+  sku: string;
+  barcode?: string;
+  stock: number;
+  lowStockAlert?: number;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -229,6 +242,7 @@ export interface Product {
   fabricComposition: string; // e.g., "100% Combed Cotton, 220 GSM"
   sizeRun: string; // e.g., "S, M, L, XL, XXL (ratio 1:2:2:2:1)"
   colorVariants: string[];
+  variants?: ProductVariant[];
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

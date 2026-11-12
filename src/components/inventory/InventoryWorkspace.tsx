@@ -9,6 +9,7 @@ import { ProductCatalogManager } from '../products/ProductCatalogManager';
 import { InventoryStockMatrix } from './InventoryStockMatrix';
 import { PurchasesAndStockManager } from '../purchases/PurchasesAndStockManager';
 import { FashionCollectionShowcase } from '../fashion/FashionCollectionShowcase';
+import { formatNpr } from '../../i18n';
 import {
   Package,
   Boxes,
@@ -18,6 +19,8 @@ import {
   Layers,
   ArrowRight,
   TrendingDown,
+  DollarSign,
+  TrendingUp,
 } from 'lucide-react';
 
 interface InventoryWorkspaceProps {
@@ -51,8 +54,20 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
           </h1>
         </div>
 
-        {/* Quick Stock Status Badges */}
+        {/* Inventory Valuation and Stock Badges */}
         <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-900 text-white rounded-xl text-xs font-semibold shadow-2xs">
+            <TrendingUp className="w-3.5 h-3.5 text-amber-400" />
+            <span className="text-slate-300">Cost Valuation:</span>
+            <strong className="text-white font-mono">{formatNpr(metrics.totalInventoryCostValuation)}</strong>
+          </div>
+
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-xl text-xs font-semibold text-blue-900 shadow-2xs">
+            <DollarSign className="w-3.5 h-3.5 text-blue-600" />
+            <span className="text-blue-700">Retail Value:</span>
+            <strong className="font-mono">{formatNpr(metrics.totalInventoryRetailValuation)}</strong>
+          </div>
+
           <div className="flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs">
             <Boxes className="w-3.5 h-3.5 text-slate-500" />
             <span>Total Units:</span>
@@ -75,7 +90,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Primary Sub-Tabs */}
+      {/* Primary Sub-Tabs: Unified Product, Fashion & Textile Management */}
       <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl text-xs font-bold w-full overflow-x-auto shadow-2xs">
         <button
           onClick={() => setActiveSubTab('products')}
@@ -86,7 +101,7 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
           }`}
         >
           <Package className="w-4 h-4 text-slate-700" />
-          <span>Products & Multi-Variant Catalog</span>
+          <span>Product, Fashion & Textile Catalog</span>
         </button>
 
         <button
@@ -117,18 +132,6 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
           <Truck className="w-4 h-4 text-slate-700" />
           <span>Purchases & Mill Stock Receiving</span>
         </button>
-
-        <button
-          onClick={() => setActiveSubTab('fashion')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-            activeSubTab === 'fashion'
-              ? 'bg-white text-slate-900 shadow-xs border border-slate-200/60'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-amber-500" />
-          <span>Fashion & Textiles Showcase</span>
-        </button>
       </div>
 
       {/* Render Active Module */}
@@ -136,16 +139,6 @@ export const InventoryWorkspace: React.FC<InventoryWorkspaceProps> = ({
         {activeSubTab === 'products' && <ProductCatalogManager />}
         {activeSubTab === 'matrix' && <InventoryStockMatrix />}
         {activeSubTab === 'purchases' && <PurchasesAndStockManager />}
-        {activeSubTab === 'fashion' && (
-          <FashionCollectionShowcase
-            onOpenPos={() => {
-              if (onNavigateToTransactions) {
-                onNavigateToTransactions();
-              }
-            }}
-            onOpenAddProduct={() => setActiveSubTab('products')}
-          />
-        )}
       </div>
     </div>
   );

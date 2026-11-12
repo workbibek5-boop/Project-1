@@ -29,9 +29,14 @@ import {
   FileText,
   DollarSign,
   Lock,
+  CreditCard,
 } from 'lucide-react';
 
-export const CbfOrderManager: React.FC = () => {
+interface CbfOrderManagerProps {
+  onOpenPosWithOrder?: (order: CentralOrder) => void;
+}
+
+export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithOrder }) => {
   const [orders, setOrders] = useState<CentralOrder[]>([]);
   const [productsMap, setProductsMap] = useState<Map<string, ClothingProduct>>(new Map());
 
@@ -45,7 +50,9 @@ export const CbfOrderManager: React.FC = () => {
   const [activeOrder, setActiveOrder] = useState<CentralOrder | null>(null);
 
   // Billing Counter and Staff config
-  const [billingCounterId, setBillingCounterId] = useState<string>('COUNTER-01');
+  const [billingCounterId, setBillingCounterId] = useState<string>(
+    () => localStorage.getItem('ACTIVE_BILLING_COUNTER') || 'POS-MAIN-01'
+  );
   const [staffOperatorName, setStaffOperatorName] = useState<string>('Admin / Sales Desk');
 
   // Order Action Modals
@@ -163,9 +170,16 @@ export const CbfOrderManager: React.FC = () => {
     setActiveOrder(updatedOrder);
     setActionAlert({
       type: 'success',
-      message: `Order #${updatedOrder.orderNumber} successfully Approved! You may now finalize billing.`,
+      message: onOpenPosWithOrder
+        ? `Order #${updatedOrder.orderNumber} Approved! Routing to POS Cash Counter for billing...`
+        : `Order #${updatedOrder.orderNumber} successfully Approved! You may now finalize billing.`,
     });
-    setTimeout(() => setActionAlert(null), 3500);
+    setTimeout(() => {
+      setActionAlert(null);
+      if (onOpenPosWithOrder) {
+        onOpenPosWithOrder(updatedOrder);
+      }
+    }, 1200);
   };
 
   // Handle Order Rejection
@@ -641,15 +655,27 @@ export const CbfOrderManager: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Finalize Billing button */}
+                  {/* Finalize Billing & POS Cash Counter buttons */}
                   {activeOrder.status === 'Approved' && (
-                    <button
-                      onClick={() => setIsBillingModalOpen(true)}
-                      className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 cursor-pointer"
-                    >
-                      <Receipt className="w-4 h-4" />
-                      <span>Finalize Billing & Deduct Inventory</span>
-                    </button>
+                    <>
+                      {onOpenPosWithOrder && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPosWithOrder(activeOrder)}
+                          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 cursor-pointer"
+                        >
+                          <CreditCard className="w-4 h-4" />
+                          <span>Open in POS Cash Counter</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setIsBillingModalOpen(true)}
+                        className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 cursor-pointer"
+                      >
+                        <Receipt className="w-4 h-4" />
+                        <span>Finalize Billing & Deduct Inventory</span>
+                      </button>
+                    </>
                   )}
 
                   {/* Dispatch trigger */}

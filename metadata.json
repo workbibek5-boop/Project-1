@@ -1,6 +1,6 @@
 {
-  "name": "Wholesale Business Management System",
-  "description": "Secure wholesale garment and clothing distribution management system with B2B catalogue, tiered order limits, invoicing, payment verification, dispatch tracking, and private accounting.",
+  "name": "Vanguard Wholesale",
+  "description": "Vanguard Wholesale — Enterprise clothing wholesale management system with B2B store portal, cash billing counter, inventory tracking, customer accounts, and financial reports.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

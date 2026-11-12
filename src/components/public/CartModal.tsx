@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useWholesale } from '../../context/WholesaleContext';
 import { formatNpr } from '../../i18n';
-import { X, Trash2, AlertTriangle, ShieldCheck, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { clothingDb } from '../../db/indexedDb';
+import { X, Trash2, AlertTriangle, ShieldCheck, ArrowRight, CheckCircle2, ShoppingBag, MessageCircle } from 'lucide-react';
 
 interface CartModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
     companySettings,
     currentCustomer,
     submitOrder,
+    refreshCartWithLiveProducts,
   } = useWholesale();
 
   const [shippingAddress, setShippingAddress] = useState(
@@ -37,6 +39,18 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
   const [orderNotes, setOrderNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [orderSuccessId, setOrderSuccessId] = useState<string | null>(null);
+  const [cbfLimits, setCbfLimits] = useState<{ C: number | null; B: number | null; F: number | null }>({
+    C: 200000,
+    B: 75000,
+    F: 35000,
+  });
+
+  useEffect(() => {
+    if (isOpen) {
+      clothingDb.getCbfAmounts().then(setCbfLimits).catch(console.error);
+      refreshCartWithLiveProducts().catch(console.error);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -44,15 +58,31 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
   const vat = getCartVatAmount();
   const total = getCartTotal();
 
-  const customerCategory = currentCustomer?.category || 'F';
-  const categoryLimit = companySettings.categoryLimits[customerCategory] || 35000;
+  // Validate stock per item
+  const itemsWithStockIssue = cart.filter((item) => {
+    const avail = item.availableStock ?? item.product.availableStock ?? 0;
+    const requested = item.quantityPieces || item.quantityPacks || 1;
+    return item.isAvailable === false || avail < requested;
+  });
+  const hasStockIssue = itemsWithStockIssue.length > 0;
+
+  const customerCategory = currentCustomer?.category || 'C';
+  // Use trusted backend limits from cbfAmounts with fallback
+  const backendLimit = cbfLimits[customerCategory];
+  const categoryLimit = backendLimit !== undefined && backendLimit !== null
+    ? backendLimit
+    : (companySettings.categoryLimits[customerCategory] || 200000);
 
   // Evaluation amount based on companySettings.applyLimitBeforeTax
   const evaluationAmount = companySettings.applyLimitBeforeTax ? subtotal : total;
   const isLimitExceeded = evaluationAmount > categoryLimit;
   const remainingLimit = Math.max(0, categoryLimit - evaluationAmount);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const isPendingApproval = currentCustomer?.status === 'pending' || (currentCustomer as any)?.approvalStatus === 'pending';
+  const isRejected = currentCustomer?.status === 'rejected' || (currentCustomer as any)?.approvalStatus === 'rejected';
+  const isSuspended = (currentCustomer?.status as string) === 'suspended' || (currentCustomer as any)?.approvalStatus === 'suspended';
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
@@ -61,7 +91,33 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
       return;
     }
 
-    const res = submitOrder(shippingAddress, contactPhone, orderNotes);
+    if (isPendingApproval) {
+      setErrorMsg('Your wholesale buyer registration is currently pending admin review. You will be able to submit online bulk orders once your account is verified. You can also enquire on WhatsApp in the meantime.');
+      return;
+    }
+
+    if (isRejected) {
+      setErrorMsg('Your wholesale account application was not approved. Please reach out to our administration desk for assistance.');
+      return;
+    }
+
+    if (isSuspended) {
+      setErrorMsg('Your wholesale buyer account is currently suspended or inactive. Please contact our administrative desk to reactivate your ordering account.');
+      return;
+    }
+
+    if (hasStockIssue) {
+      const issueNames = itemsWithStockIssue.map((i) => i.product.name).join(', ');
+      setErrorMsg(`Insufficient stock for: ${issueNames}. Please adjust piece quantities to available stock.`);
+      return;
+    }
+
+    if (isLimitExceeded) {
+      setErrorMsg('Almost there! Your current selection is above the available ordering allowance. Please adjust the quantities or contact our team for assistance.');
+      return;
+    }
+
+    const res = await submitOrder(shippingAddress, contactPhone, orderNotes);
     if (!res.success) {
       setErrorMsg(res.error || 'Failed to submit order');
     } else {
@@ -69,20 +125,49 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
     }
   };
 
+  const handleWhatsAppEnquiry = () => {
+    const rawPhone = companySettings.primaryPhone || '+9779841234567';
+    const phone = rawPhone.replace(/[^0-9+]/g, '');
+    const cleanPhone = phone.startsWith('+') ? phone.slice(1) : phone;
+    const lines = [
+      `*VANGUARD WHOLESALE — BULK ORDER INQUIRY*`,
+      `Customer: ${currentCustomer?.name || 'Wholesale Buyer'} (${currentCustomer?.businessName || 'Store'})`,
+      `Date: ${new Date().toLocaleDateString('en-GB')}`,
+      `--------------------------------`,
+      ...cart.map((item) => {
+        const qty = item.quantityPieces || item.quantityPacks || 1;
+        const size = item.selectedSize ? ` [${item.selectedSize}]` : '';
+        const color = item.selectedColor ? ` (${item.selectedColor})` : '';
+        return `• ${item.product.name}${size}${color} x ${qty} pcs = NPR ${(qty * item.product.wholesalePriceNpr).toLocaleString()}`;
+      }),
+      `--------------------------------`,
+      `*Total Estimated Value:* NPR ${total.toLocaleString()}`,
+      orderNotes ? `Notes: ${orderNotes}` : '',
+    ].filter(Boolean).join('\n');
+
+    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(lines)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Wholesale Garment Cart</h2>
-            <p className="text-xs text-slate-500">
-              Bulk orders in standardized 10–12 pc master garment packs
-            </p>
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-600 flex items-center justify-center font-bold">
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">Wholesale Garment Cart</h2>
+              <p className="text-xs text-slate-500">
+                Bulk order placement & variant pack selection
+              </p>
+            </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -96,20 +181,21 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
             <h3 className="text-xl font-bold text-slate-900">Wholesale Order Submitted!</h3>
             <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
               Your bulk order has been securely registered in the system under order ID: 
-              <strong className="block text-slate-900 font-mono mt-1">{orderSuccessId}</strong>
+              <strong className="block text-slate-900 font-mono mt-1 font-bold">{orderSuccessId}</strong>
             </p>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Our Sales Desk will review inventory and invoice details. You can track this order in your customer portal.
-            </p>
-            <div className="pt-4">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 max-w-md mx-auto text-left space-y-1">
+              <p><strong>Status:</strong> Pending Approval (Awaiting Admin Review)</p>
+              <p><strong>Note:</strong> Inventory stock is not deducted until official invoice is generated by Admin desk.</p>
+            </div>
+            <div className="pt-4 flex justify-center gap-3">
               <button
                 onClick={() => {
                   setOrderSuccessId(null);
                   onClose();
                 }}
-                className="px-6 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+                className="px-6 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 cursor-pointer"
               >
-                Close & Return to Products
+                Return to Product Catalogue
               </button>
             </div>
           </div>
@@ -118,23 +204,42 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
             {/* Customer Tier & Limit Banner */}
             <div
               className={`p-4 rounded-xl border text-xs ${
-                isLimitExceeded
+                isPendingApproval || isRejected
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : isLimitExceeded
                   ? 'bg-rose-50 border-rose-200 text-rose-900'
-                  : 'bg-slate-50 border-slate-200 text-slate-800'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-slate-700" />
                   <span>
-                    Wholesale Category: <strong>Tier {customerCategory}</strong>
+                    Wholesale Buyer: <strong>{currentCustomer?.businessName || currentCustomer?.name || 'Verified Partner'}</strong>
+                    {currentCustomer?.serialNumber && (
+                      <span className="ml-1.5 font-mono text-[11px] bg-slate-200/70 text-slate-800 px-1.5 py-0.5 rounded font-bold">
+                        {currentCustomer.serialNumber}
+                      </span>
+                    )}
                   </span>
                 </div>
                 <div>
-                  Authorized Maximum Cap:{' '}
-                  <strong className="font-mono">{formatNpr(categoryLimit)}</strong>
+                  Wholesale Status:{' '}
+                  {isPendingApproval ? (
+                    <span className="text-amber-800 font-bold bg-amber-100 px-2 py-0.5 rounded-full text-[10px]">Pending Admin Review</span>
+                  ) : isRejected ? (
+                    <span className="text-rose-700 font-bold bg-rose-100 px-2 py-0.5 rounded-full text-[10px]">Verification Declined</span>
+                  ) : (
+                    <span className="text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded-full text-[10px]">Verified Buyer</span>
+                  )}
                 </div>
               </div>
+
+              {isPendingApproval && (
+                <div className="mt-2.5 p-2.5 bg-amber-100/80 border border-amber-300 rounded-lg text-amber-900 text-xs">
+                  Your buyer account is awaiting administrator approval. You can browse catalogue prices, but order submission will activate once verified.
+                </div>
+              )}
 
               <div className="mt-3 pt-3 border-t border-slate-200/60 flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -142,26 +247,36 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
                   <strong className="font-mono text-slate-950 font-bold">{formatNpr(evaluationAmount)}</strong>
                 </div>
                 <div>
-                  Remaining Margin:{' '}
-                  <strong className={`font-mono ${isLimitExceeded ? 'text-rose-600 font-bold' : 'text-emerald-700'}`}>
-                    {isLimitExceeded ? 'EXCEEDED' : formatNpr(remainingLimit)}
+                  Order Qualification:{' '}
+                  <strong className={`font-semibold ${isPendingApproval ? 'text-amber-700' : isLimitExceeded ? 'text-rose-600' : 'text-emerald-700'}`}>
+                    {isPendingApproval ? 'Verification In Progress' : isLimitExceeded ? 'Requires Tier Review' : 'Verified for Submission'}
                   </strong>
                 </div>
               </div>
 
-              {isLimitExceeded && (
-                <div className="mt-2 text-rose-700 flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    Order exceeds your Tier {customerCategory} limit of {formatNpr(categoryLimit)}. Reduce pack quantities before submission.
-                  </span>
-                </div>
+              {/* Exact friendly required messages */}
+              {!isPendingApproval && !isRejected && (
+                <>
+                  {isLimitExceeded ? (
+                    <div className="mt-2.5 p-2 bg-rose-100/70 border border-rose-300 rounded-lg text-rose-800 flex items-center gap-2 font-medium">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                      <span>
+                        Almost there! Your current selection is above the available ordering allowance. Please adjust the quantities or contact our team for assistance.
+                      </span>
+                    </div>
+                  ) : cart.length > 0 ? (
+                    <div className="mt-2.5 p-2 bg-emerald-100/70 border border-emerald-300 rounded-lg text-emerald-900 flex items-center gap-2 font-medium">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                      <span>Your selection looks good! You can continue to submit your order.</span>
+                    </div>
+                  ) : null}
+                </>
               )}
             </div>
 
             {errorMsg && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
                 <span>{errorMsg}</span>
               </div>
             )}
@@ -174,78 +289,120 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
             ) : (
               <div className="space-y-3">
                 <div className="flex justify-between items-center text-xs font-semibold text-slate-500 uppercase tracking-wider pb-1 border-b border-slate-100">
-                  <span>Selected Garments</span>
+                  <span>Selected Garments & Variants</span>
                   <button
                     onClick={clearCart}
-                    className="text-rose-600 hover:text-rose-700 text-xs font-normal underline"
+                    className="text-rose-600 hover:text-rose-700 text-xs font-normal underline cursor-pointer"
                   >
                     Clear All
                   </button>
                 </div>
 
-                {cart.map((item) => (
-                  <div
-                    key={item.product.id}
-                    className="flex items-center justify-between gap-4 p-3 bg-slate-50 rounded-lg border border-slate-200/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={item.product.images[0]}
-                        alt={item.product.name}
-                        className="w-12 h-12 object-cover rounded-md bg-white shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 truncate">
-                          {item.product.name}
+                {cart.map((item, idx) => {
+                  const pieceQty = item.quantityPieces || item.quantityPacks || 1;
+                  const variantKey = `${item.selectedSize || 'std'}-${item.selectedColor || 'std'}`;
+                  const lineTotal = item.product.wholesalePriceNpr * pieceQty;
+                  const liveStock = item.availableStock ?? item.product.availableStock ?? 0;
+                  const isItemOutOfStock = item.isAvailable === false || liveStock <= 0;
+                  const isItemOverStock = pieceQty > liveStock;
+
+                  return (
+                    <div
+                      key={`${item.product.id}-${variantKey}-${idx}`}
+                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border ${
+                        isItemOutOfStock
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : isItemOverStock
+                          ? 'bg-amber-50/70 border-amber-200'
+                          : 'bg-slate-50 border-slate-200/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={item.product.images?.[0] || 'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=100&q=80'}
+                          alt={item.product.name}
+                          className="w-12 h-12 object-cover rounded-lg bg-white shrink-0 border border-slate-200"
+                          referrerPolicy="no-referrer"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-2">
+                            <span>{item.product.name}</span>
+                            {isItemOutOfStock ? (
+                              <span className="text-[10px] bg-rose-100 text-rose-800 border border-rose-300 px-1.5 py-0.2 rounded font-semibold">
+                                Out of Stock
+                              </span>
+                            ) : isItemOverStock ? (
+                              <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.2 rounded font-semibold">
+                                Only {liveStock} pcs available
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] text-slate-500 flex flex-wrap gap-2 items-center mt-0.5 font-mono">
+                            <span>SKU: {item.product.sku}</span>
+                            <span>·</span>
+                            <span className="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-700 font-sans font-medium text-[10px]">
+                              Size: {item.selectedSize || (item as any).size || 'Standard'}
+                            </span>
+                            <span>·</span>
+                            <span className="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-700 font-sans font-medium text-[10px]">
+                              Color: {item.selectedColor || (item as any).color || 'Multi'}
+                            </span>
+                            <span>·</span>
+                            <span className="text-slate-500 font-sans text-[10px]">
+                              Available: <strong className="font-mono">{liveStock} pcs</strong>
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                            {formatNpr(item.product.wholesalePriceNpr)} <span className="font-normal text-slate-500">per piece</span>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          SKU: {item.product.sku} · {formatNpr(item.product.wholesalePriceNpr)} / pack
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60">
+                        {/* Piece quantity stepper */}
+                        <div className="flex items-center border border-slate-300 rounded-lg bg-white shadow-xs">
+                          <button
+                            type="button"
+                            onClick={() => updateCartQuantity(item.product.id, pieceQty - 1, variantKey)}
+                            className="px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            aria-label="Decrease pieces"
+                          >
+                            -
+                          </button>
+                          <span className="px-2.5 py-1 text-xs font-mono font-bold text-slate-900 min-w-8 text-center">
+                            {pieceQty} pcs
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartQuantity(item.product.id, pieceQty + 1, variantKey)}
+                            className="px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            aria-label="Increase pieces"
+                          >
+                            +
+                          </button>
                         </div>
+
+                        <div className="text-right min-w-20">
+                          <div className="text-xs font-mono font-bold text-slate-900">
+                            {formatNpr(lineTotal)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            ({pieceQty} {pieceQty === 1 ? 'piece' : 'pieces'})
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => removeFromCart(item.product.id, variantKey)}
+                          className="text-slate-400 hover:text-rose-600 p-1.5 cursor-pointer rounded-lg hover:bg-rose-50"
+                          aria-label="Remove item"
+                          title="Remove from cart"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-4 shrink-0">
-                      {/* Pack quantity stepper */}
-                      <div className="flex items-center border border-slate-300 rounded bg-white">
-                        <button
-                          type="button"
-                          onClick={() => updateCartQuantity(item.product.id, item.quantityPacks - 1)}
-                          className="px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100"
-                        >
-                          -
-                        </button>
-                        <span className="px-2 py-0.5 text-xs font-mono font-semibold text-slate-900">
-                          {item.quantityPacks}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateCartQuantity(item.product.id, item.quantityPacks + 1)}
-                          className="px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100"
-                        >
-                          +
-                        </button>
-                      </div>
-
-                      <div className="text-right w-24">
-                        <div className="text-xs font-mono font-bold text-slate-900">
-                          {formatNpr(item.product.wholesalePriceNpr * item.quantityPacks)}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          ({item.quantityPacks * 10} pcs)
-                        </div>
-                      </div>
-
-                      <button
-                        onClick={() => removeFromCart(item.product.id)}
-                        className="text-slate-400 hover:text-rose-600 p-1"
-                        aria-label="Remove item"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {/* Subtotal & VAT Breakdown */}
                 <div className="p-4 bg-slate-100/70 rounded-xl space-y-2 text-xs">
@@ -278,8 +435,8 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
                       required
                       value={shippingAddress}
                       onChange={(e) => setShippingAddress(e.target.value)}
-                      placeholder="e.g. Asan Bazaar, Kathmandu OR Mahendrapool, Pokhara (Sundar Cargo Counter)"
-                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                      placeholder="e.g. Asan Bazaar, Kathmandu OR Mahendrapool, Pokhara"
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                   </div>
 
@@ -294,7 +451,7 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
                         value={contactPhone}
                         onChange={(e) => setContactPhone(e.target.value)}
                         placeholder="+977-98XXXXXXXX"
-                        className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-slate-900"
                       />
                     </div>
                     <div>
@@ -306,30 +463,52 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
                         value={orderNotes}
                         onChange={(e) => setOrderNotes(e.target.value)}
                         placeholder="e.g. Gunny bag packing, Sundar Yatayat Cargo"
-                        className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                       />
                     </div>
                   </div>
 
-                  {/* Submission Button */}
-                  <div className="pt-2">
+                  {/* Submission & WhatsApp Action Buttons */}
+                  <div className="pt-2 flex flex-col gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="py-3 px-4 rounded-xl text-xs font-bold border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Continue Shopping
+                      </button>
+
+                      <button
+                        type="submit"
+                        disabled={isPendingApproval || isRejected || isLimitExceeded || cart.length === 0 || hasStockIssue}
+                        className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                          isPendingApproval || isRejected || isLimitExceeded || cart.length === 0 || hasStockIssue
+                            ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white shadow-md'
+                        }`}
+                      >
+                        <span>
+                          {isPendingApproval
+                            ? 'Awaiting Admin Approval to Order'
+                            : isRejected
+                            ? 'Account Verification Declined'
+                            : hasStockIssue
+                            ? 'Adjust Quantities to Match Available Stock'
+                            : `Submit Wholesale Order (${formatNpr(total)})`}
+                        </span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+
                     <button
-                      type="submit"
-                      disabled={isLimitExceeded || cart.length === 0}
-                      className={`w-full py-3 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
-                        isLimitExceeded || cart.length === 0
-                          ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white shadow-md'
-                      }`}
+                      type="button"
+                      onClick={handleWhatsAppEnquiry}
+                      className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
                     >
-                      <span>Submit Wholesale Order ({formatNpr(total)})</span>
-                      <ArrowRight className="w-4 h-4" />
+                      <MessageCircle className="w-4 h-4" />
+                      <span>Inquire / Send Cart Summary via WhatsApp</span>
                     </button>
-                    {isLimitExceeded && (
-                      <p className="text-[11px] text-rose-600 text-center mt-1.5 font-medium">
-                        Submission blocked: Total exceeds your Tier {customerCategory} maximum cap of {formatNpr(categoryLimit)}.
-                      </p>
-                    )}
                   </div>
                 </form>
               </div>

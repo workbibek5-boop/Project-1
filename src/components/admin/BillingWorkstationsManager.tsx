@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { clothingDb } from '../../db/indexedDb';
+import { safeStorage } from '../../utils/safeStorage';
 import { BillingCounter } from '../../types';
 import {
   MonitorCheck,
@@ -45,7 +46,7 @@ export const BillingWorkstationsManager: React.FC = () => {
 
   const handleSelectCurrentCounter = (code: string) => {
     setCurrentCounterCode(code);
-    localStorage.setItem('ACTIVE_BILLING_COUNTER', code);
+    safeStorage.setItem('ACTIVE_BILLING_COUNTER', code);
     setNotice(`This terminal is now operating as Workstation: ${code}`);
     setTimeout(() => setNotice(null), 3000);
   };
