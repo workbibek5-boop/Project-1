@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useMemo, useRef } from 'react';
+import { validatePurchaseLimits } from '../utils/purchaseLimitEngine';
+import {
+  normalizePricingCategory,
+  resolveCustomerCategoryRate,
+  PricingCategoryKey,
+} from '../utils/categoryPricing';
 import {
   INITIAL_COMPANY_SETTINGS,
   INITIAL_CUSTOMERS,
@@ -34,7 +40,13 @@ import {
   UserRole,
 } from '../types';
 import { clothingDb, ClothingProduct } from '../db/indexedDb';
+import { securityApi } from '../services/securityApi';
 import { safeStorage } from '../utils/safeStorage';
+import {
+  getCleanTestCompanySettings,
+  isCleanTestModeEnabled,
+  resolveCleanTestStorageKey,
+} from '../config/cleanTestConfig';
 
 export interface CartItem {
   product: Product;
@@ -48,26 +60,37 @@ export interface CartItem {
 
 export function serializeCartForStorage(cartItems: CartItem[]): string {
   try {
-    const compact = cartItems.map((item) => ({
-      ...item,
-      product: {
-        ...item.product,
-        // Strip heavy base64 data URIs from stored cart items to protect storage quota
-        images: (item.product.images || []).map((img) =>
-          typeof img === 'string' && img.startsWith('data:') && img.length > 300 ? '' : img
-        ).filter(Boolean),
-        description: item.product.description ? item.product.description.slice(0, 80) : '',
-      },
-    }));
+    const compact = cartItems.map((item) => {
+      const { costPriceNpr: _internalCost, ...customerSafeProduct } = item.product;
+      return {
+        ...item,
+        product: {
+          ...customerSafeProduct,
+          // Strip heavy base64 data URIs from stored cart items to protect storage quota
+          images: (customerSafeProduct.images || [])
+            .map((img) =>
+              typeof img === 'string' && img.startsWith('data:') && img.length > 300 ? '' : img
+            )
+            .filter(Boolean),
+          description: customerSafeProduct.description ? customerSafeProduct.description.slice(0, 80) : '',
+        },
+      };
+    });
     return JSON.stringify(compact);
   } catch {
     return JSON.stringify(cartItems);
   }
 }
 
-export function mapClothingProductToStoreProduct(cp: ClothingProduct): Product {
+export function mapClothingProductToStoreProduct(
+  cp: ClothingProduct,
+  pricingCategory?: PricingCategoryKey
+): Product {
   const colors = Array.from(new Set((cp.variants || []).map((v) => v.color).filter(Boolean)));
   const sizes = Array.from(new Set((cp.variants || []).map((v) => v.size).filter(Boolean)));
+  const resolvedPrice = pricingCategory
+    ? resolveCustomerCategoryRate(cp, pricingCategory).price
+    : cp.sellingPrice;
   return {
     id: cp.id,
     sku: cp.sku,
@@ -77,13 +100,13 @@ export function mapClothingProductToStoreProduct(cp: ClothingProduct): Product {
         .filter(Boolean)
         .join(' · ') || 'Premium wholesale garment assortment',
     category: cp.category || 'Garments',
-    images: cp.imageUrl
-      ? [cp.imageUrl]
-      : ['https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&q=80&w=800'],
-    wholesalePriceNpr: cp.sellingPrice,
-    costPriceNpr: cp.purchaseCost,
+    images: cp.imageUrl ? [cp.imageUrl] : [],
+    // Only expose single resolved rate to storefront/cart — never leak other category rates
+    wholesalePriceNpr: resolvedPrice,
     availableStock: cp.totalStock,
     minOrderQuantity: 1, // Piece-based ordering enabled
+    maxOrderQuantity: cp.maxOrderQuantity,
+    purchaseLimitCap: cp.purchaseLimitCap,
     fabricComposition: cp.fabric || '100% Combed Cotton / High-Grade Fabric',
     sizeRun: sizes.length > 0 ? sizes.join(', ') : 'Assorted S-XXL',
     colorVariants: colors.length > 0 ? colors : ['Assorted'],
@@ -180,23 +203,26 @@ interface WholesaleContextType {
 const WholesaleContext = createContext<WholesaleContextType | null>(null);
 
 export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const cleanTestMode = isCleanTestModeEnabled();
   const [language, setLanguage] = useState<SupportedLanguage>('en');
   const [companySettings, setCompanySettings] = useState<CompanySettings>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_company_settings');
-      return saved ? JSON.parse(saved) : INITIAL_COMPANY_SETTINGS;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_company_settings'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? getCleanTestCompanySettings() : INITIAL_COMPANY_SETTINGS;
     } catch {
-      return INITIAL_COMPANY_SETTINGS;
+      return cleanTestMode ? getCleanTestCompanySettings() : INITIAL_COMPANY_SETTINGS;
     }
   });
 
   const [currentRole, setCurrentRole] = useState<UserRole>('customer');
   const [customers, setCustomers] = useState<CustomerProfile[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_customers');
-      return saved ? JSON.parse(saved) : INITIAL_CUSTOMERS;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_customers'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_CUSTOMERS;
     } catch {
-      return INITIAL_CUSTOMERS;
+      return cleanTestMode ? [] : INITIAL_CUSTOMERS;
     }
   });
 
@@ -204,70 +230,78 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [currentCustomer, setCurrentCustomer] = useState<CustomerProfile | null>(null);
 
   const [products, setProducts] = useState<Product[]>(() => {
-    return INITIAL_PRODUCTS;
+    return cleanTestMode ? [] : INITIAL_PRODUCTS;
   });
 
   const [orders, setOrders] = useState<Order[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_orders');
-      return saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_orders'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_ORDERS;
     } catch {
-      return INITIAL_ORDERS;
+      return cleanTestMode ? [] : INITIAL_ORDERS;
     }
   });
 
   const [invoices, setInvoices] = useState<Invoice[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_invoices');
-      return saved ? JSON.parse(saved) : INITIAL_INVOICES;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_invoices'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_INVOICES;
     } catch {
-      return INITIAL_INVOICES;
+      return cleanTestMode ? [] : INITIAL_INVOICES;
     }
   });
 
   const [dispatchRecords, setDispatchRecords] = useState<DispatchRecord[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_dispatch');
-      return saved ? JSON.parse(saved) : INITIAL_DISPATCH;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_dispatch'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_DISPATCH;
     } catch {
-      return INITIAL_DISPATCH;
+      return cleanTestMode ? [] : INITIAL_DISPATCH;
     }
   });
 
   const [ledger, setLedger] = useState<LedgerEntry[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_ledger');
-      return saved ? JSON.parse(saved) : INITIAL_LEDGER;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_ledger'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_LEDGER;
     } catch {
-      return INITIAL_LEDGER;
+      return cleanTestMode ? [] : INITIAL_LEDGER;
     }
   });
 
   const [distributors] = useState<DistributorMember[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_distributors');
-      return saved ? JSON.parse(saved) : INITIAL_DISTRIBUTORS;
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_distributors'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode ? [] : INITIAL_DISTRIBUTORS;
     } catch {
-      return INITIAL_DISTRIBUTORS;
+      return cleanTestMode ? [] : INITIAL_DISTRIBUTORS;
     }
   });
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_audit_logs');
-      return saved ? JSON.parse(saved) : [
-        {
-          id: 'aud-001',
-          timestamp: new Date().toISOString(),
-          actorId: 'system-bootstrap',
-          actorEmail: 'system@wbms.internal',
-          actorRole: 'owner',
-          action: 'SYSTEM_BOOTSTRAP',
-          entityType: 'settings',
-          entityId: 'init',
-          details: 'Initial system bootstrap completed. Nepali wholesale rules configured.',
-        },
-      ];
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_audit_logs'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode
+        ? []
+        : [
+            {
+              id: 'aud-001',
+              timestamp: new Date().toISOString(),
+              actorId: 'system-bootstrap',
+              actorEmail: 'system@wbms.internal',
+              actorRole: 'owner',
+              action: 'SYSTEM_BOOTSTRAP',
+              entityType: 'settings',
+              entityId: 'init',
+              details: 'Initial system bootstrap completed. Nepali wholesale rules configured.',
+            },
+          ];
     } catch {
       return [];
     }
@@ -275,7 +309,7 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_cart');
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_cart'));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -284,116 +318,171 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [paymentClaims, setPaymentClaims] = useState<PaymentClaim[]>(() => {
     try {
-      const saved = safeStorage.getItem('wbms_payment_claims');
-      return saved ? JSON.parse(saved) : [
-        {
-          id: 'pay-claim-001',
-          orderId: 'ord-1001',
-          orderNumber: 'ORD-2026-00101',
-          customerId: 'cust-101',
-          customerBusinessName: 'Kathmandu Valley Fashion Traders',
-          amountClaimedNpr: 194360,
-          paymentMethod: 'fonepay_qr',
-          paymentReference: 'FP-TXN-9988231',
-          paymentDate: '2026-10-16',
-          verificationStatus: 'verified',
-          verifiedBy: 'staff-accounts-01',
-          verifiedAt: '2026-10-16T12:00:00Z',
-          createdAt: '2026-10-16T11:45:00Z',
-        },
-        {
-          id: 'pay-claim-002',
-          orderId: 'ord-1002',
-          orderNumber: 'ORD-2026-00102',
-          customerId: 'cust-102',
-          customerBusinessName: 'Annapurna Readymade Clothing Center',
-          amountClaimedNpr: 71868,
-          paymentMethod: 'bank_transfer',
-          paymentReference: 'NABIL-EFT-441102',
-          paymentDate: '2026-10-17',
-          verificationStatus: 'pending',
-          createdAt: '2026-10-17T15:40:00Z',
-        },
-      ];
+      const saved = safeStorage.getItem(resolveCleanTestStorageKey('wbms_payment_claims'));
+      if (saved) return JSON.parse(saved);
+      return cleanTestMode
+        ? []
+        : [
+            {
+              id: 'pay-claim-001',
+              orderId: 'ord-1001',
+              orderNumber: 'ORD-2026-00101',
+              customerId: 'cust-101',
+              customerBusinessName: 'Kathmandu Valley Fashion Traders',
+              amountClaimedNpr: 194360,
+              paymentMethod: 'fonepay_qr',
+              paymentReference: 'FP-TXN-9988231',
+              paymentDate: '2026-10-16',
+              verificationStatus: 'verified',
+              verifiedBy: 'staff-accounts-01',
+              verifiedAt: '2026-10-16T12:00:00Z',
+              createdAt: '2026-10-16T11:45:00Z',
+            },
+            {
+              id: 'pay-claim-002',
+              orderId: 'ord-1002',
+              orderNumber: 'ORD-2026-00102',
+              customerId: 'cust-102',
+              customerBusinessName: 'Annapurna Readymade Clothing Center',
+              amountClaimedNpr: 71868,
+              paymentMethod: 'bank_transfer',
+              paymentReference: 'NABIL-EFT-441102',
+              paymentDate: '2026-10-17',
+              verificationStatus: 'pending',
+              createdAt: '2026-10-17T15:40:00Z',
+            },
+          ];
     } catch {
       return [];
     }
   });
 
-  // Persistence to safeStorage
+  const hasMountedStorageRef = useRef(false);
+
+  // Persistence to safeStorage (skip redundant initial write on mount)
   useEffect(() => {
-    safeStorage.setItem('wbms_company_settings', JSON.stringify(companySettings));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(
+      resolveCleanTestStorageKey('wbms_company_settings'),
+      JSON.stringify(companySettings)
+    );
   }, [companySettings]);
 
   // Automatic Master Products Synchronization from IndexedDB (clothingDb)
   useEffect(() => {
     let isMounted = true;
+    let debounceTimer: number | undefined;
+
     const syncFromDb = async () => {
       try {
-        await clothingDb.seedInitialDataIfEmpty(INITIAL_CLOTHING_PRODUCTS);
-        const dbProds = await clothingDb.getAllProducts();
-        if (dbProds && dbProds.length > 0 && isMounted) {
-          const mapped = dbProds.map(mapClothingProductToStoreProduct);
-          setProducts(mapped);
-          // Note: Products are maintained in IndexedDB; we do not write full catalog to localStorage
+        let dbProds = await clothingDb.getAllProducts();
+        if (!dbProds || dbProds.length === 0) {
+          await clothingDb.seedInitialDataIfEmpty(INITIAL_CLOTHING_PRODUCTS);
+          dbProds = await clothingDb.getAllProducts();
+        }
+        if (isMounted) {
+          if (dbProds && dbProds.length > 0) {
+            setProducts(dbProds.map((cp) => mapClothingProductToStoreProduct(cp)));
+          } else if (cleanTestMode) {
+            setProducts([]);
+          }
         }
       } catch (err) {
         console.error('Failed to sync products from IndexedDB:', err);
       }
     };
 
-    syncFromDb();
-
-    const handleDbUpdate = () => {
-      syncFromDb();
+    const scheduleSync = () => {
+      if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        void syncFromDb();
+      }, 60);
     };
 
-    window.addEventListener('clothing_db_updated', handleDbUpdate);
+    void syncFromDb();
+
+    const shouldReloadProducts = (entity?: string) =>
+      !entity || entity === 'products' || entity === 'purchases' || entity === 'sales' || entity === 'all';
+
+    const handleDbUpdate = (ev: Event) => {
+      const entity = (ev as CustomEvent<{ entity?: string }>)?.detail?.entity;
+      if (shouldReloadProducts(entity)) {
+        scheduleSync();
+      }
+    };
+
+    window.addEventListener('clothing_db_updated', handleDbUpdate as EventListener);
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel('clothing_db_channel');
-      channel.onmessage = () => syncFromDb();
+      channel.onmessage = (msg) => {
+        const entity = msg?.data?.entity as string | undefined;
+        if (shouldReloadProducts(entity)) {
+          scheduleSync();
+        }
+      };
     } catch {}
 
     return () => {
       isMounted = false;
-      window.removeEventListener('clothing_db_updated', handleDbUpdate);
+      if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
+      window.removeEventListener('clothing_db_updated', handleDbUpdate as EventListener);
       channel?.close();
     };
-  }, []);
+  }, [cleanTestMode]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_customers', JSON.stringify(customers));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(resolveCleanTestStorageKey('wbms_customers'), JSON.stringify(customers));
   }, [customers]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_orders', JSON.stringify(orders));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(resolveCleanTestStorageKey('wbms_orders'), JSON.stringify(orders));
   }, [orders]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_cart', serializeCartForStorage(cart));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(resolveCleanTestStorageKey('wbms_cart'), serializeCartForStorage(cart));
   }, [cart]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_invoices', JSON.stringify(invoices));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(resolveCleanTestStorageKey('wbms_invoices'), JSON.stringify(invoices));
   }, [invoices]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_dispatch', JSON.stringify(dispatchRecords));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(
+      resolveCleanTestStorageKey('wbms_dispatch'),
+      JSON.stringify(dispatchRecords)
+    );
   }, [dispatchRecords]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_ledger', JSON.stringify(ledger));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(resolveCleanTestStorageKey('wbms_ledger'), JSON.stringify(ledger));
   }, [ledger]);
 
   useEffect(() => {
-    safeStorage.setItem('wbms_payment_claims', JSON.stringify(paymentClaims));
+    if (!hasMountedStorageRef.current) return;
+    safeStorage.setItem(
+      resolveCleanTestStorageKey('wbms_payment_claims'),
+      JSON.stringify(paymentClaims)
+    );
   }, [paymentClaims]);
 
   useEffect(() => {
+    if (!hasMountedStorageRef.current) {
+      hasMountedStorageRef.current = true;
+      return;
+    }
     // Keep at most 30 recent audit logs in storage
     const trimmedLogs = auditLogs.slice(-30);
-    safeStorage.setItem('wbms_audit_logs', JSON.stringify(trimmedLogs));
+    safeStorage.setItem(
+      resolveCleanTestStorageKey('wbms_audit_logs'),
+      JSON.stringify(trimmedLogs)
+    );
   }, [auditLogs]);
 
   const activeStaffName = currentRole === 'owner' ? 'Owner / General Manager' :
@@ -649,6 +738,13 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const dbProds = await clothingDb.getAllProducts();
       if (!dbProds || dbProds.length === 0) return;
 
+      const liveSettings = await clothingDb.getSettings();
+      const activePricingCat = normalizePricingCategory(
+        currentCustomer?.pricingCategory || currentCustomer?.customerCategory,
+        currentCustomer?.category,
+        liveSettings.packageCategoryMap
+      );
+
       setCart((prevCart) => {
         let changed = false;
         const updated = prevCart.map((item) => {
@@ -680,7 +776,7 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
           }
 
-          const freshStoreProd = mapClothingProductToStoreProduct(live);
+          const freshStoreProd = mapClothingProductToStoreProduct(live, activePricingCat);
           const isAvail = live.isActive !== false && variantStock > 0;
 
           if (
@@ -705,7 +801,10 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
 
         if (changed) {
-          safeStorage.setItem('wbms_cart', serializeCartForStorage(updated));
+          safeStorage.setItem(
+            resolveCleanTestStorageKey('wbms_cart'),
+            serializeCartForStorage(updated)
+          );
         }
         return updated;
       });
@@ -719,22 +818,124 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!currentCustomer) {
       return { success: false, error: 'Please log in as an authorized wholesale customer first.' };
     }
+    if ((currentCustomer as any).isArchived) {
+      return { success: false, error: 'Your wholesale account is archived. Orders can only be submitted by active approved accounts.' };
+    }
     if (currentCustomer.status !== 'active') {
       return { success: false, error: `Your wholesale account is currently '${currentCustomer.status}'. Orders can only be submitted by active accounts.` };
     }
+    try {
+      const liveCustomer = await clothingDb.getCustomer(currentCustomer.id);
+      if (liveCustomer) {
+        const cApproval = String(liveCustomer.approvalStatus || '');
+        const cStatus = String(liveCustomer.status || '');
+        if (liveCustomer.isArchived || cApproval === 'pending' || cApproval === 'rejected' || cApproval === 'suspended' || cStatus !== 'active') {
+          return {
+            success: false,
+            error: liveCustomer.isArchived
+              ? 'Your wholesale account has been archived. Please contact wholesale administration.'
+              : `Your wholesale account status (${cApproval || cStatus}) does not permit placing orders.`,
+          };
+        }
+      }
+    } catch {}
     if (cart.length === 0) {
       return { success: false, error: 'Your cart is empty.' };
     }
 
-    // Always fetch fresh live products directly from IndexedDB (clothingDb) to avoid stale cart/price errors
+    // Build minimal untrusted payload: NEVER send client-calculated price, GST, discount, limit, or payment status
+    const idempotencyKey = `ord-${currentCustomer.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const serverItems = cart.map((item) => {
+      const matchedVariant =
+        item.selectedSize && item.selectedColor
+          ? (item.product.variants || []).find(
+              (v) =>
+                v.size.toLowerCase() === item.selectedSize!.toLowerCase() &&
+                v.color.toLowerCase() === item.selectedColor!.toLowerCase()
+            )
+          : undefined;
+      return {
+        productId: item.product.id,
+        ...(matchedVariant?.id ? { variantId: matchedVariant.id } : {}),
+        quantity: Math.max(1, Math.floor(item.quantityPieces || item.quantityPacks || 1)),
+      };
+    });
+
+    const serverRes = await securityApi.createOrder({
+      idempotencyKey,
+      shippingAddress,
+      contactPhone,
+      customerNotes: notes,
+      items: serverItems,
+    });
+    if (serverRes.ok && serverRes.data?.order) {
+      const so = serverRes.data.order;
+      const mappedOrder: Order = {
+        id: so.id,
+        orderNumber: so.orderNumber,
+        customerId: so.accountId || currentCustomer.id,
+        customerName: currentCustomer.name,
+        businessName: currentCustomer.businessName,
+        customerCategory: so.packageCategory || currentCustomer.category,
+        categoryLimitNpr: serverRes.data.limits?.approvedLimit ?? 0,
+        items: (so.items || []).map((it: any) => ({
+          productId: it.productId,
+          sku: it.sku,
+          productName: it.productName,
+          unitPriceNpr: it.unitPriceAmount,
+          quantityPacks: it.requestedQty,
+          packSize: 1,
+          totalGarments: it.requestedQty,
+          lineTotalNpr: it.lineSubtotalAmount,
+        })),
+        subtotalNpr: so.subtotalAmount,
+        discountNpr: 0,
+        taxNpr: so.gstAmount,
+        totalNpr: so.grandTotalAmount,
+        status: 'submitted',
+        shippingAddress: so.shippingAddress || shippingAddress,
+        contactPhone: so.contactPhone || contactPhone,
+        notes: so.customerNotes || notes,
+        createdAt: so.createdAt || new Date().toISOString(),
+        updatedAt: so.updatedAt || new Date().toISOString(),
+      };
+      setOrders((prev) => [mappedOrder, ...prev.filter((o) => o.id !== mappedOrder.id)]);
+      clearCart();
+      logAction(
+        'ORDER_SUBMITTED',
+        'order',
+        mappedOrder.id,
+        `Order ${mappedOrder.orderNumber} accepted by authoritative server. Total: INR ${mappedOrder.totalNpr}`
+      );
+      return { success: true, orderId: mappedOrder.orderNumber };
+    }
+    if (!serverRes.unavailable) {
+      return { success: false, error: serverRes.error || 'Order rejected by server validation.' };
+    }
+
+    // Always fetch fresh live products & pricing category directly from IndexedDB
     let dbProducts: ClothingProduct[] = [];
+    let submitPricingCat: PricingCategoryKey = normalizePricingCategory(
+      currentCustomer.pricingCategory || currentCustomer.customerCategory,
+      currentCustomer.category
+    );
     try {
       await clothingDb.seedInitialDataIfEmpty(INITIAL_CLOTHING_PRODUCTS);
-      dbProducts = await clothingDb.getAllProducts();
+      const [prodsLoaded, liveSettings, liveCust] = await Promise.all([
+        clothingDb.getAllProducts(),
+        clothingDb.getSettings(),
+        clothingDb.getCustomer(currentCustomer.id),
+      ]);
+      dbProducts = prodsLoaded;
+      submitPricingCat = normalizePricingCategory(
+        liveCust?.pricingCategory || liveCust?.customerCategory || currentCustomer.pricingCategory,
+        liveCust?.category || currentCustomer.category,
+        liveSettings.packageCategoryMap
+      );
     } catch {
       dbProducts = [];
     }
-    const freshLiveProducts = dbProducts.map(mapClothingProductToStoreProduct);
+    const freshLiveProducts = dbProducts.map((cp) => mapClothingProductToStoreProduct(cp, submitPricingCat));
 
     // Backend price and limit revalidation (never trusting frontend-submitted total)
     const categoryLimit = companySettings.categoryLimits[currentCustomer.category] || 200000;
@@ -809,26 +1010,55 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
     }
 
-    const testAmount = companySettings.applyLimitBeforeTax
-      ? validatedSubtotal
-      : validatedSubtotal + (validatedSubtotal * companySettings.defaultVatPercent) / 100;
-
-    if (testAmount > categoryLimit) {
-      return {
-        success: false,
-        error: `Order limit exceeded! Your Tier ${currentCustomer.category} allows a maximum of NPR ${categoryLimit.toLocaleString('en-IN')}. Current order evaluation is NPR ${testAmount.toLocaleString('en-IN')}. Please adjust piece quantities or contact management for limit upgrades.`,
-      };
-    }
-
     const vatAmount = Math.round((validatedSubtotal * companySettings.defaultVatPercent) / 100);
     const grandTotal = validatedSubtotal + vatAmount;
 
-    // Generate unique order number
-    let nextOrderNum = `ORD-2026-${String(orders.length + 101).padStart(5, '0')}`;
+    // Live purchase limit engine check (Remaining = Total - Used - Pending, plus quantity/SKU limits)
+    let liveEntitlement = null;
     try {
-      const allCentral = await clothingDb.getAllCentralOrders();
-      nextOrderNum = `ORD-2026-${String(allCentral.length + 101).padStart(5, '0')}`;
-    } catch {}
+      liveEntitlement = await clothingDb.ensureCustomerEntitlement(currentCustomer.id, currentCustomer.category);
+    } catch {
+      liveEntitlement = null;
+    }
+
+    if (liveEntitlement && (liveEntitlement.totalValueLimitNpr > 0 || (liveEntitlement.maxTotalQuantity || 0) > 0 || liveEntitlement.skuQuotas.length > 0)) {
+      const limitCheck = validatePurchaseLimits({
+        entitlement: liveEntitlement,
+        items: orderItems.map((oi) => ({
+          productId: oi.productId,
+          sku: oi.sku,
+          productName: oi.productName,
+          quantity: oi.totalGarments,
+          unitPrice: oi.unitPriceNpr,
+        })),
+        orderGrandTotal: companySettings.applyLimitBeforeTax ? validatedSubtotal : grandTotal,
+      });
+      if (!limitCheck.allowed) {
+        return {
+          success: false,
+          error: limitCheck.reasons.join(' '),
+        };
+      }
+    } else {
+      const testAmount = companySettings.applyLimitBeforeTax
+        ? validatedSubtotal
+        : grandTotal;
+
+      if (testAmount > categoryLimit) {
+        return {
+          success: false,
+          error: `Order limit exceeded. Your maximum order allowance is ₹${categoryLimit.toLocaleString('en-IN')}, and this order is ₹${testAmount.toLocaleString('en-IN')}. Please adjust quantities or contact administration.`,
+        };
+      }
+    }
+
+    // Generate collision-safe temporary Pending reference (Official ORD-YYYYMMDD-NNN assigned on Main Admin Approval)
+    const nowDay = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const maxNumeric = orders.reduce((m, o) => {
+      const tail = parseInt((o.orderNumber || '').split('-').pop() || '0', 10);
+      return !isNaN(tail) && tail > m ? tail : m;
+    }, 100);
+    const nextOrderNum = `REQ-${nowDay}-${String(maxNumeric + 1).padStart(4, '0')}`;
 
     const newOrder: Order = {
       id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -851,11 +1081,6 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updatedAt: new Date().toISOString(),
     };
 
-    // Note: Customer order submission does NOT deduct stock; stock is deducted strictly when Admin bills the order.
-    setOrders(prev => [newOrder, ...prev]);
-    clearCart();
-
-    // Save to central database store so Admin billing can load approved orders
     const centralOrderItems = cart.map((ci, idx) => {
       const searchId = (ci.product.id || '').trim().toLowerCase();
       const searchSku = (ci.product.sku || '').trim().toLowerCase();
@@ -885,7 +1110,7 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     });
 
-    await clothingDb.saveCentralOrder({
+    const centralResult = await clothingDb.submitPendingCentralOrder({
       id: newOrder.id,
       orderNumber: newOrder.orderNumber,
       userNumber: (currentCustomer as any).serialNumber || (currentCustomer as any).userNumber || currentCustomer.id,
@@ -893,7 +1118,6 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       customerName: currentCustomer.name,
       businessName: currentCustomer.businessName,
       customerCategory: currentCustomer.category,
-      status: 'Pending Approval',
       submissionDate: newOrder.createdAt,
       shippingAddress,
       contactPhone,
@@ -906,12 +1130,19 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       auditTrail: [
         {
           timestamp: new Date().toISOString(),
-          action: 'Order Placed',
+          action: 'Order Placed (Pending Approval)',
           performedBy: `${currentCustomer.name} (${(currentCustomer as any).serialNumber || currentCustomer.id})`,
           details: `Piece-based wholesale order submitted with ${centralOrderItems.length} items. Total: NPR ${grandTotal.toLocaleString('en-IN')}`,
         },
       ],
     });
+    if (!centralResult.success) {
+      return { success: false, error: centralResult.error || 'Order blocked by entitlement or account rules.' };
+    }
+
+    // Note: Customer order submission does NOT deduct stock; stock is deducted strictly when Main Admin dispatches/bills the order.
+    setOrders(prev => [newOrder, ...prev]);
+    clearCart();
 
     logAction('ORDER_SUBMITTED', 'order', newOrder.id, `Order ${newOrder.orderNumber} placed by ${currentCustomer.businessName}. Total: NPR ${grandTotal}`);
     return { success: true, orderId: newOrder.orderNumber };
@@ -1032,9 +1263,13 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const customer = customers.find(c => c.id === order.customerId);
 
+    const maxInvTail = invoices.reduce((m, inv) => {
+      const tail = parseInt((inv.invoiceNumber || '').split('-').pop() || '0', 10);
+      return !isNaN(tail) && tail > m ? tail : m;
+    }, 100);
     const newInvoice: Invoice = {
       id: `inv-${Date.now()}`,
-      invoiceNumber: `INV-2026-${String(invoices.length + 101).padStart(5, '0')}`,
+      invoiceNumber: `INV-${new Date().getFullYear()}-${String(maxInvTail + 1).padStart(5, '0')}`,
       orderId: order.id,
       orderNumber: order.orderNumber,
       customerId: order.customerId,
@@ -1125,55 +1360,76 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const t = translations[language];
 
+  const contextValue = useMemo<WholesaleContextType>(
+    () => ({
+      language,
+      setLanguage,
+      t,
+      companySettings,
+      updateCompanySettings,
+      currentRole,
+      setCurrentRole,
+      currentCustomer,
+      setCurrentCustomer,
+      activeStaffName,
+      products,
+      addProduct,
+      updateProduct,
+      adjustStock,
+      customers,
+      registerCustomer,
+      updateCustomerCategory,
+      updateCustomerStatus,
+      cart,
+      addToCart,
+      updateCartQuantity,
+      removeFromCart,
+      clearCart,
+      getCartSubtotal,
+      getCartVatAmount,
+      getCartTotal,
+      refreshCartWithLiveProducts,
+      submitOrder,
+      orders,
+      updateOrderStatus,
+      paymentClaims,
+      submitPaymentClaim,
+      verifyPayment,
+      invoices,
+      generateInvoice,
+      dispatchRecords,
+      createDispatchRecord,
+      updateDispatchStatus,
+      ledger,
+      addLedgerEntry,
+      reverseLedgerEntry,
+      distributors,
+      auditLogs,
+      logAction,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      language,
+      t,
+      companySettings,
+      currentRole,
+      currentCustomer,
+      activeStaffName,
+      products,
+      customers,
+      cart,
+      orders,
+      paymentClaims,
+      invoices,
+      dispatchRecords,
+      ledger,
+      distributors,
+      auditLogs,
+    ]
+  );
+
   return (
-    <WholesaleContext.Provider
-      value={{
-        language,
-        setLanguage,
-        t,
-        companySettings,
-        updateCompanySettings,
-        currentRole,
-        setCurrentRole,
-        currentCustomer,
-        setCurrentCustomer,
-        activeStaffName,
-        products,
-        addProduct,
-        updateProduct,
-        adjustStock,
-        customers,
-        registerCustomer,
-        updateCustomerCategory,
-        updateCustomerStatus,
-        cart,
-        addToCart,
-        updateCartQuantity,
-        removeFromCart,
-        clearCart,
-        getCartSubtotal,
-        getCartVatAmount,
-        getCartTotal,
-        refreshCartWithLiveProducts,
-        submitOrder,
-        orders,
-        updateOrderStatus,
-        paymentClaims,
-        submitPaymentClaim,
-        verifyPayment,
-        invoices,
-        generateInvoice,
-        dispatchRecords,
-        createDispatchRecord,
-        updateDispatchStatus,
-        ledger,
-        addLedgerEntry,
-        reverseLedgerEntry,
-        distributors,
-        auditLogs,
-        logAction,
-      }}
-    >
+    <WholesaleContext.Provider value={contextValue}>
       {children}
     </WholesaleContext.Provider>
   );

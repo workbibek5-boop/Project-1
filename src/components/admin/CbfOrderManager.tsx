@@ -5,9 +5,12 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { clothingDb, ClothingProduct } from '../../db/indexedDb';
-import { CentralOrder, CentralOrderStatus, CustomerCategory } from '../../types';
+import { securityApi } from '../../services/securityApi';
+import { CentralOrder, CentralOrderStatus, CustomerCategory, EntitlementLedgerRecord } from '../../types';
+import { computePurchaseLimitSummary } from '../../utils/purchaseLimitEngine';
 import { useDebounce } from '../../hooks/useDebounce';
 import { formatNpr } from '../../i18n';
+import { Pagination } from '../common/Pagination';
 import {
   ClipboardCheck,
   Search,
@@ -45,6 +48,8 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
   const debouncedSearch = useDebounce(searchQuery, 160);
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('All');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'All' | CustomerCategory>('All');
+  const [orderPage, setOrderPage] = useState(1);
+  const [orderPageSize, setOrderPageSize] = useState(15);
 
   // Selected Order for Review & Actions Drawer
   const [activeOrder, setActiveOrder] = useState<CentralOrder | null>(null);
@@ -59,9 +64,12 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
   const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
   const [isRejectionModalOpen, setIsRejectionModalOpen] = useState(false);
   const [rejectionReasonInput, setRejectionReasonInput] = useState('');
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [cancelReasonInput, setCancelReasonInput] = useState('Order cancelled by Admin');
   const [isDispatchModalOpen, setIsDispatchModalOpen] = useState(false);
-  const [transporterInput, setTransporterInput] = useState('Sundar Yatayat Cargo');
+  const [transporterInput, setTransporterInput] = useState('ELEVA Express Cargo');
   const [trackingNumberInput, setTrackingNumberInput] = useState('');
+  const [activeOrderEntitlement, setActiveOrderEntitlement] = useState<EntitlementLedgerRecord | null>(null);
 
   // Editable item quantities during review
   const [editableQtys, setEditableQtys] = useState<Record<string, number>>({});
@@ -71,24 +79,32 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
   const [actionAlert, setActionAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const loadData = async () => {
-    const [allOrders, allProds] = await Promise.all([
-      clothingDb.getAllCentralOrders(),
-      clothingDb.getAllProducts(),
-    ]);
-    setOrders(allOrders);
+    try {
+      const [allOrders, allProds] = await Promise.all([
+        clothingDb.getAllCentralOrders(),
+        clothingDb.getAllProducts(),
+      ]);
+      setOrders(allOrders);
 
-    const map = new Map<string, ClothingProduct>();
-    allProds.forEach((p) => map.set(p.id, p));
-    setProductsMap(map);
+      const map = new Map<string, ClothingProduct>();
+      allProds.forEach((p) => map.set(p.id, p));
+      setProductsMap(map);
 
-    if (activeOrder) {
-      const refreshed = allOrders.find((o) => o.id === activeOrder.id);
-      if (refreshed) setActiveOrder(refreshed);
+      if (activeOrder) {
+        const refreshed = allOrders.find((o) => o.id === activeOrder.id);
+        if (refreshed) setActiveOrder(refreshed);
+      }
+    } catch (err: any) {
+      console.error('Failed to load central orders:', err);
+      setActionAlert({
+        type: 'error',
+        message: err?.message || 'Unable to load orders from local browser storage. Please refresh and try again.',
+      });
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, []);
 
   useEffect(() => {
@@ -101,6 +117,16 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
       });
       setEditableQtys(qMap);
       setEditablePrices(pMap);
+      if (activeOrder.customerId) {
+        clothingDb
+          .ensureCustomerEntitlement(activeOrder.customerId, activeOrder.customerCategory)
+          .then(setActiveOrderEntitlement)
+          .catch(() => setActiveOrderEntitlement(null));
+      } else {
+        setActiveOrderEntitlement(null);
+      }
+    } else {
+      setActiveOrderEntitlement(null);
     }
   }, [activeOrder]);
 
@@ -124,11 +150,20 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
     });
   }, [orders, debouncedSearch, selectedStatusFilter, selectedCategoryFilter]);
 
-  // Handle Order Approval
+  useEffect(() => {
+    setOrderPage(1);
+  }, [debouncedSearch, selectedStatusFilter, selectedCategoryFilter]);
+
+  const safeOrderPage = Math.min(orderPage, Math.max(1, Math.ceil(filteredOrders.length / orderPageSize)));
+  const paginatedOrders = useMemo(
+    () => filteredOrders.slice((safeOrderPage - 1) * orderPageSize, safeOrderPage * orderPageSize),
+    [filteredOrders, safeOrderPage, orderPageSize]
+  );
+
+  // Handle Order Approval (assigns sequential ORD-YYYYMMDD-NNN & reserves entitlement)
   const handleApproveOrder = async () => {
     if (!activeOrder) return;
 
-    // Apply edited approved quantities and unit prices
     const updatedItems = activeOrder.items.map((it) => {
       const approvedQty = editableQtys[it.id] !== undefined ? editableQtys[it.id] : it.requestedQuantity;
       const unitPrice = editablePrices[it.id] !== undefined ? editablePrices[it.id] : it.unitPrice;
@@ -140,77 +175,92 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
       };
     });
 
-    const subtotal = updatedItems.reduce((sum, it) => sum + it.lineTotal, 0);
-    const gstAmount = Math.round((subtotal * activeOrder.gstPercent) / 100);
-    const grandTotal = subtotal + gstAmount;
+    const serverApprove = await securityApi.adminApproveOrder(
+      activeOrder.id,
+      updatedItems.map((it) => ({ itemId: it.id, approvedQty: it.approvedQuantity }))
+    );
+    if (serverApprove.ok && serverApprove.data?.order) {
+      await loadData();
+      setActiveOrder(serverApprove.data.order);
+      setActionAlert({
+        type: 'success',
+        message: `Order approved by server & reservation adjusted.`,
+      });
+      setTimeout(() => setActionAlert(null), 4500);
+      return;
+    }
+    if (!serverApprove.unavailable) {
+      setActionAlert({ type: 'error', message: serverApprove.error || 'Could not approve order.' });
+      setTimeout(() => setActionAlert(null), 4500);
+      return;
+    }
 
-    const updatedOrder: CentralOrder = {
-      ...activeOrder,
+    const res = await clothingDb.adminApproveCentralOrder({
+      orderId: activeOrder.id,
       items: updatedItems,
-      subtotal,
-      gstAmount,
-      grandTotal,
-      status: 'Approved',
-      approvedByStaff: staffOperatorName,
-      approvedDate: new Date().toISOString(),
-      auditTrail: [
-        ...(activeOrder.auditTrail || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'Order Approved',
-          performedBy: staffOperatorName,
-          counterId: billingCounterId,
-          details: `Approved order quantities. Ready for inventory billing.`,
-        },
-      ],
-    };
+      actor: staffOperatorName,
+      assignOfficialOrderNumber: true,
+    });
 
-    await clothingDb.saveCentralOrder(updatedOrder);
+    if (!res.success || !res.order) {
+      setActionAlert({ type: 'error', message: res.error || 'Could not approve order.' });
+      setTimeout(() => setActionAlert(null), 4500);
+      return;
+    }
+
     await loadData();
-    setActiveOrder(updatedOrder);
+    setActiveOrder(res.order);
     setActionAlert({
       type: 'success',
-      message: onOpenPosWithOrder
-        ? `Order #${updatedOrder.orderNumber} Approved! Routing to POS Cash Counter for billing...`
-        : `Order #${updatedOrder.orderNumber} successfully Approved! You may now finalize billing.`,
+      message: `Order #${res.order.orderNumber} Approved & Entitlement Reserved. Ready for Main Admin Dispatch or POS Billing.`,
     });
-    setTimeout(() => {
-      setActionAlert(null);
-      if (onOpenPosWithOrder) {
-        onOpenPosWithOrder(updatedOrder);
-      }
-    }, 1200);
+    setTimeout(() => setActionAlert(null), 4500);
   };
 
-  // Handle Order Rejection
+  // Handle Order Rejection (releases any reserved purchase limit atomically)
   const handleRejectOrder = async () => {
     if (!activeOrder) return;
     const reason = rejectionReasonInput.trim() || 'Order rejected by Wholesale Operations Desk.';
 
-    const updatedOrder: CentralOrder = {
-      ...activeOrder,
-      status: 'Rejected',
-      rejectionReason: reason,
-      auditTrail: [
-        ...(activeOrder.auditTrail || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'Order Rejected',
-          performedBy: staffOperatorName,
-          counterId: billingCounterId,
-          details: `Rejection reason: ${reason}`,
-        },
-      ],
-    };
+    const serverReject = await securityApi.adminRejectOrder(activeOrder.id, reason);
+    if (serverReject.ok && serverReject.data?.order) {
+      await loadData();
+      setActiveOrder(serverReject.data.order);
+      setIsRejectionModalOpen(false);
+      setRejectionReasonInput('');
+      setActionAlert({
+        type: 'error',
+        message: `Order rejected/closed by server and remaining reserved limit released.`,
+      });
+      setTimeout(() => setActionAlert(null), 3500);
+      return;
+    }
+    if (!serverReject.unavailable) {
+      setActionAlert({ type: 'error', message: serverReject.error || 'Could not reject order.' });
+      setTimeout(() => setActionAlert(null), 3500);
+      return;
+    }
 
-    await clothingDb.saveCentralOrder(updatedOrder);
+    const res = await clothingDb.adminCancelOrRejectOrder({
+      orderId: activeOrder.id,
+      status: 'Rejected',
+      reason,
+      actor: staffOperatorName,
+    });
+
+    if (!res.success || !res.order) {
+      setActionAlert({ type: 'error', message: res.error || 'Could not reject order.' });
+      setTimeout(() => setActionAlert(null), 3500);
+      return;
+    }
+
     await loadData();
-    setActiveOrder(updatedOrder);
+    setActiveOrder(res.order);
     setIsRejectionModalOpen(false);
     setRejectionReasonInput('');
     setActionAlert({
       type: 'error',
-      message: `Order #${updatedOrder.orderNumber} has been Rejected.`,
+      message: `Order #${res.order.orderNumber} Rejected and any reserved purchase limit released.`,
     });
     setTimeout(() => setActionAlert(null), 3500);
   };
@@ -234,47 +284,72 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
       });
       setTimeout(() => setActionAlert(null), 4000);
     } else {
-      alert(`Billing Error: ${res.error}`);
+      setIsBillingModalOpen(false);
+      setActionAlert({
+        type: 'error',
+        message: `Billing Error: ${res.error || 'Could not finalize billing.'}`,
+      });
+      setTimeout(() => setActionAlert(null), 5000);
     }
   };
 
-  // Handle Dispatch
+  // Handle Main Admin Dispatch (Single idempotent stock + entitlement deduction + 10s Digital Bill trigger)
   const handleMarkDispatched = async () => {
     if (!activeOrder) return;
 
-    const updatedOrder: CentralOrder = {
-      ...activeOrder,
-      status: 'Dispatched',
+    const serverDispatch = await securityApi.adminDispatchOrder(activeOrder.id);
+    if (serverDispatch.ok && serverDispatch.data?.order) {
+      await loadData();
+      setActiveOrder(serverDispatch.data.order);
+      setIsDispatchModalOpen(false);
+      setActionAlert({
+        type: 'success',
+        message: `Order dispatched by server; authoritative limit moved from Reserved to Used.`,
+      });
+      setTimeout(() => setActionAlert(null), 4500);
+      return;
+    }
+    if (!serverDispatch.unavailable) {
+      setActionAlert({
+        type: 'error',
+        message: `Dispatch Failed: ${serverDispatch.error || 'Insufficient inventory or invalid state.'}`,
+      });
+      setTimeout(() => setActionAlert(null), 5000);
+      return;
+    }
+
+    const res = await clothingDb.adminDispatchCentralOrder({
+      orderId: activeOrder.id,
+      roleLock: 'main_admin',
+      staffName: staffOperatorName,
+      counterId: billingCounterId,
       transporterName: transporterInput,
       trackingNumber: trackingNumberInput,
-      dispatchedDate: new Date().toISOString(),
-      auditTrail: [
-        ...(activeOrder.auditTrail || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'Marked Dispatched',
-          performedBy: staffOperatorName,
-          counterId: billingCounterId,
-          details: `Cargo dispatched via ${transporterInput}. Bilty/Tracking: ${trackingNumberInput || 'N/A'}.`,
-        },
-      ],
-    };
+    });
 
-    await clothingDb.saveCentralOrder(updatedOrder);
+    if (!res.success || !res.order) {
+      setActionAlert({
+        type: 'error',
+        message: `Dispatch Failed: ${res.error || 'Insufficient inventory or invalid state.'}`,
+      });
+      setTimeout(() => setActionAlert(null), 5000);
+      return;
+    }
+
     await loadData();
-    setActiveOrder(updatedOrder);
+    setActiveOrder(res.order);
     setIsDispatchModalOpen(false);
     setActionAlert({
       type: 'success',
-      message: `Order #${updatedOrder.orderNumber} marked as Dispatched!`,
+      message: `Order #${res.order.orderNumber} Dispatched by Main Admin! Inventory & entitlement updated; 10s Digital Bill popup sent to customer.`,
     });
-    setTimeout(() => setActionAlert(null), 3500);
+    setTimeout(() => setActionAlert(null), 4500);
   };
 
   // Handle Cancellation & Stock Reversal
-  const handleCancelAndReverse = async () => {
+  const handleConfirmCancelAndReverse = async () => {
     if (!activeOrder) return;
-    const reason = prompt('Please enter cancellation & stock restoration reason:') || 'Order cancelled by Admin';
+    const reason = cancelReasonInput.trim() || 'Order cancelled by Admin';
 
     const res = await clothingDb.atomicReverseCentralOrder(
       activeOrder.id,
@@ -283,31 +358,41 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
       billingCounterId
     );
 
+    setIsCancelModalOpen(false);
     if (res.success) {
       await loadData();
       setActionAlert({
         type: 'success',
-        message: `Order #${activeOrder.orderNumber} cancelled. Any deducted variant stock has been restored to inventory!`,
+        message: `Order #${activeOrder.orderNumber} cancelled. Any deducted variant stock has been restored to inventory.`,
       });
       setTimeout(() => setActionAlert(null), 4000);
     } else {
-      alert(`Cancellation failed: ${res.error}`);
+      setActionAlert({
+        type: 'error',
+        message: `Cancellation failed: ${res.error || 'Unknown error'}`,
+      });
+      setTimeout(() => setActionAlert(null), 4500);
     }
   };
 
   const getStatusBadge = (status: CentralOrderStatus) => {
     switch (status) {
+      case 'Pending':
       case 'Submitted':
       case 'Pending Approval':
-        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Pending Review</span>;
+        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Pending</span>;
       case 'Approved':
         return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">Approved</span>;
       case 'Billed':
         return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">Billed & Deducted</span>;
       case 'Ready for Dispatch':
         return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800">Ready for Dispatch</span>;
+      case 'Partially Dispatched':
+        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">Partially Dispatched</span>;
       case 'Dispatched':
         return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">Dispatched</span>;
+      case 'Closed':
+        return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-800">Closed (Remainder Released)</span>;
       case 'Completed':
         return <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">Completed</span>;
       case 'Rejected':
@@ -401,7 +486,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
 
           <div className="flex items-center gap-1 ml-2">
             <span className="text-slate-400 text-[10px] font-bold uppercase mr-1">Status:</span>
-            {['All', 'Pending Approval', 'Approved', 'Billed', 'Dispatched', 'Cancelled'].map((s) => (
+            {['All', 'Pending', 'Pending Approval', 'Approved', 'Billed', 'Dispatched', 'Cancelled'].map((s) => (
               <button
                 key={s}
                 onClick={() => setSelectedStatusFilter(s)}
@@ -433,7 +518,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                 No orders match your filter criteria.
               </div>
             ) : (
-              filteredOrders.map((ord) => (
+              paginatedOrders.map((ord) => (
                 <div
                   key={ord.id}
                   onClick={() => setActiveOrder(ord)}
@@ -463,13 +548,21 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                   <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100/70">
                     <span>{ord.submissionDate.slice(0, 10)}</span>
                     <span className="font-mono font-bold text-slate-900">
-                      NPR {ord.grandTotal.toLocaleString()}
+                      INR {ord.grandTotal.toLocaleString()}
                     </span>
                   </div>
                 </div>
               ))
             )}
           </div>
+          <Pagination
+            currentPage={safeOrderPage}
+            totalItems={filteredOrders.length}
+            itemsPerPage={orderPageSize}
+            onPageChange={setOrderPage}
+            onItemsPerPageChange={setOrderPageSize}
+            pageSizeOptions={[10, 15, 25, 50]}
+          />
         </div>
 
         {/* Order Review & Billing Inspector (Right 7 Cols) */}
@@ -506,6 +599,62 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                 )}
               </div>
 
+              {/* Live Purchase Limit Validation Summary */}
+              {activeOrderEntitlement && (() => {
+                const s = computePurchaseLimitSummary(activeOrderEntitlement);
+                if (!s.hasAmountLimit && !s.hasQuantityLimit) return null;
+                return (
+                  <div className="p-3.5 bg-[#efebe0]/75 border border-[#d8d1c2] rounded-2xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#143f2c] flex items-center gap-1.5 uppercase tracking-wider text-[10px]">
+                        <ShieldCheck className="w-4 h-4 text-[#143f2c]" />
+                        Customer Purchase Limit Validation
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                          s.isExpired
+                            ? 'bg-rose-100 text-rose-800'
+                            : activeOrder.entitlementReserved
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {s.isExpired
+                          ? 'Limit Expired'
+                          : activeOrder.entitlementReserved
+                          ? 'Reserved by This Order'
+                          : activeOrder.entitlementApplied
+                          ? 'Deducted on Dispatch'
+                          : 'Checked'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                      <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#d8d1c2]/60">
+                        <span className="text-[10px] text-slate-500 block">Total Limit</span>
+                        <strong className="font-mono text-[#143f2c]">₹{s.totalAmountLimit.toLocaleString('en-IN')}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#d8d1c2]/60">
+                        <span className="text-[10px] text-slate-500 block">Used (Dispatched)</span>
+                        <strong className="font-mono text-[#143f2c]">₹{s.usedAmount.toLocaleString('en-IN')}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#d8d1c2]/60">
+                        <span className="text-[10px] text-slate-500 block">Pending Reserved</span>
+                        <strong className="font-mono text-amber-800">₹{s.pendingAmount.toLocaleString('en-IN')}</strong>
+                      </div>
+                      <div className="bg-[#143f2c] text-[#efebe0] rounded-lg px-2.5 py-1.5">
+                        <span className="text-[10px] text-[#c6a87b] block">Remaining</span>
+                        <strong className="font-mono text-white">₹{s.remainingAmount.toLocaleString('en-IN')}</strong>
+                      </div>
+                    </div>
+                    {s.hasQuantityLimit && (
+                      <div className="text-[11px] text-[#143f2c]/85">
+                        Quantity Limit: <strong>{s.remainingQuantity} pcs left</strong> (Total {s.totalQuantityLimit} · Used {s.usedQuantity} · Pending {s.pendingQuantity})
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Variant Stock Verification & Adjustment Matrix */}
               <div className="space-y-3">
                 <div className="flex justify-between items-center">
@@ -519,7 +668,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                   </div>
                 </div>
 
-                <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                <div className="border border-slate-200 rounded-2xl overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-[10px] uppercase">
                       <tr>
@@ -572,7 +721,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                               {it.requestedQuantity}
                             </td>
                             <td className="px-3 py-3 text-center">
-                              {activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval' ? (
+                              {(activeOrder.status === 'Pending' || activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval') ? (
                                 <input
                                   type="number"
                                   min={0}
@@ -592,10 +741,10 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                               )}
                             </td>
                             <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
-                              NPR {(it.unitPrice || 0).toLocaleString()}
+                              INR {(it.unitPrice || 0).toLocaleString()}
                             </td>
                             <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
-                              NPR {((editableQtys[it.id] || it.requestedQuantity) * (it.unitPrice || 0)).toLocaleString()}
+                              INR {((editableQtys[it.id] || it.requestedQuantity) * (it.unitPrice || 0)).toLocaleString()}
                             </td>
                           </tr>
                         );
@@ -618,15 +767,15 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                 <div className="space-y-1 text-right min-w-[200px]">
                   <div className="flex justify-between text-slate-600">
                     <span>Subtotal:</span>
-                    <span className="font-mono font-bold">NPR {activeOrder.subtotal.toLocaleString()}</span>
+                    <span className="font-mono font-bold">INR {activeOrder.subtotal.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-slate-600">
                     <span>GST ({activeOrder.gstPercent}%):</span>
-                    <span className="font-mono font-bold">NPR {activeOrder.gstAmount.toLocaleString()}</span>
+                    <span className="font-mono font-bold">INR {activeOrder.gstAmount.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between text-slate-900 text-sm font-bold pt-1 border-t border-slate-200">
                     <span>Grand Total:</span>
-                    <span className="font-mono text-amber-900">NPR {activeOrder.grandTotal.toLocaleString()}</span>
+                    <span className="font-mono text-amber-900">INR {activeOrder.grandTotal.toLocaleString()}</span>
                   </div>
                 </div>
               </div>
@@ -635,18 +784,18 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
               <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100">
                 <div className="flex items-center gap-2">
                   {/* Approve button */}
-                  {(activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval') && (
+                  {(activeOrder.status === 'Pending' || activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval') && (
                     <button
                       onClick={handleApproveOrder}
                       className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Approve Order Quantities</span>
+                      <span>Approve Order & Assign ORD #</span>
                     </button>
                   )}
 
                   {/* Reject button */}
-                  {(activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval') && (
+                  {(activeOrder.status === 'Pending' || activeOrder.status === 'Submitted' || activeOrder.status === 'Pending Approval') && (
                     <button
                       onClick={() => setIsRejectionModalOpen(true)}
                       className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-xl cursor-pointer"
@@ -678,14 +827,14 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                     </>
                   )}
 
-                  {/* Dispatch trigger */}
-                  {(activeOrder.status === 'Billed' || activeOrder.status === 'Ready for Dispatch') && (
+                  {/* Dispatch trigger (Main Admin Dispatch allowed from Approved, Billed, or Ready for Dispatch) */}
+                  {(activeOrder.status === 'Approved' || activeOrder.status === 'Billed' || activeOrder.status === 'Ready for Dispatch') && (
                     <button
                       onClick={() => setIsDispatchModalOpen(true)}
-                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
                     >
                       <Truck className="w-4 h-4" />
-                      <span>Dispatch Consignment</span>
+                      <span>Main Admin Dispatch & Issue Bill</span>
                     </button>
                   )}
                 </div>
@@ -705,7 +854,10 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                   {/* Cancel & Reverse stock */}
                   {activeOrder.status !== 'Cancelled' && activeOrder.status !== 'Rejected' && (
                     <button
-                      onClick={handleCancelAndReverse}
+                      onClick={() => {
+                        setCancelReasonInput('Order cancelled by Admin');
+                        setIsCancelModalOpen(true);
+                      }}
                       className="px-3 py-2 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1"
                       title="Controlled stock reversal & cancellation"
                     >
@@ -726,7 +878,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
 
       {/* MODAL: Finalize Billing Confirmation */}
       {isBillingModalOpen && activeOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-slate-200 text-xs">
             <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
               <Receipt className="w-5 h-5 text-emerald-600" />
@@ -748,7 +900,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
 
             <div className="flex justify-between items-center pt-2 text-slate-700 font-bold">
               <span>Billed Amount:</span>
-              <span className="text-base text-slate-900 font-mono">NPR {activeOrder.grandTotal.toLocaleString()}</span>
+              <span className="text-base text-slate-900 font-mono">INR {activeOrder.grandTotal.toLocaleString()}</span>
             </div>
 
             <div className="pt-2 flex justify-end gap-2">
@@ -771,7 +923,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
 
       {/* MODAL: Order Rejection */}
       {isRejectionModalOpen && activeOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-slate-200 text-xs">
             <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
               <XCircle className="w-5 h-5 text-rose-600" />
@@ -811,7 +963,7 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
 
       {/* MODAL: Mark Dispatched */}
       {isDispatchModalOpen && activeOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-slate-200 text-xs">
             <div className="flex items-center gap-2 text-indigo-900 font-bold text-sm">
               <Truck className="w-5 h-5 text-indigo-600" />
@@ -855,7 +1007,46 @@ export const CbfOrderManager: React.FC<CbfOrderManagerProps> = ({ onOpenPosWithO
                 onClick={handleMarkDispatched}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer"
               >
-                Mark Dispatched & Notify
+                Mark Dispatched &amp; Issue Digital Bill
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Cancel & Reverse Stock Confirmation */}
+      {isCancelModalOpen && activeOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-slate-200 text-xs">
+            <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
+              <RotateCcw className="w-5 h-5 text-rose-600" />
+              <span>Cancel &amp; Reverse Order #{activeOrder.orderNumber}</span>
+            </div>
+            <p className="text-slate-600">
+              Any stock deducted for this order will be atomically restored to central warehouse variants.
+            </p>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Cancellation Reason</label>
+              <textarea
+                rows={3}
+                value={cancelReasonInput}
+                onChange={(e) => setCancelReasonInput(e.target.value)}
+                placeholder="Enter cancellation & stock restoration reason..."
+                className="w-full bg-white border border-slate-300 rounded-xl p-3 text-xs"
+              />
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                onClick={() => setIsCancelModalOpen(false)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Keep Order
+              </button>
+              <button
+                onClick={handleConfirmCancelAndReverse}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl cursor-pointer"
+              >
+                Confirm Cancel &amp; Restore Stock
               </button>
             </div>
           </div>

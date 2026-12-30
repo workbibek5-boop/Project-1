@@ -372,8 +372,9 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
                       <img
                         src={p.imageUrl}
                         alt={p.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
+                        decoding="async"
                       />
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center text-slate-300">
@@ -385,12 +386,12 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
                     {/* Department Tag Overlay */}
                     <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
                       {p.department && (
-                        <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-wide uppercase bg-slate-950/80 backdrop-blur-md text-amber-300 shadow-sm border border-amber-500/30">
+                        <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-wide uppercase bg-slate-950/90 text-amber-300 shadow-sm border border-amber-500/30">
                           {p.department}
                         </span>
                       )}
                       {p.collectionOccasion && (
-                        <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-white/90 backdrop-blur-md text-slate-800 shadow-xs">
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-white/95 text-slate-800 shadow-xs">
                           {p.collectionOccasion}
                         </span>
                       )}
@@ -522,7 +523,7 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
 
       {/* 5. Product Inspection Modal */}
       {inspectProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex justify-between items-start border-b border-slate-200 pb-4">
               <div>

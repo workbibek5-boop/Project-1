@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { clothingDb } from '../../db/indexedDb';
+import { securityApi } from '../../services/securityApi';
 import { CentralOrder, CentralOrderStatus, SerialUserAccount } from '../../types';
 import {
   Package,
@@ -19,6 +20,7 @@ import {
   ShieldCheck,
   FileText,
   Calendar,
+  X,
 } from 'lucide-react';
 
 interface OrderTrackingSectionProps {
@@ -36,6 +38,16 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<CentralOrder | null>(null);
 
+  // Cancel pending order modal state
+  const [cancelTargetOrder, setCancelTargetOrder] = useState<CentralOrder | null>(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+
+  // 10-second Auto-Closing Post-Dispatch Digital Bill Popup
+  const [digitalBillOrder, setDigitalBillOrder] = useState<CentralOrder | null>(null);
+  const [billSecondsLeft, setBillSecondsLeft] = useState<number>(10);
+
   const loadOrders = async () => {
     if (!currentUser) {
       setOrders([]);
@@ -45,6 +57,13 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
     setOrders(userOrders);
     if (userOrders.length > 0 && !selectedOrder) {
       setSelectedOrder(userOrders[0]);
+    }
+    const unseenDispatched = userOrders.find(
+      (o) => o.status === 'Dispatched' && o.digitalBillIssuedAt && !o.digitalBillSeenAt
+    );
+    if (unseenDispatched && (!digitalBillOrder || digitalBillOrder.id !== unseenDispatched.id)) {
+      setDigitalBillOrder(unseenDispatched);
+      setBillSecondsLeft(10);
     }
   };
 
@@ -58,6 +77,63 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
       window.removeEventListener('clothing_db_updated', handleUpdate);
     };
   }, [currentUser]);
+
+  const dismissDigitalBill = async (orderToMark: CentralOrder | null) => {
+    setDigitalBillOrder(null);
+    if (orderToMark) {
+      await clothingDb.markOrderDigitalBillSeen(orderToMark.id);
+    }
+  };
+
+  useEffect(() => {
+    if (!digitalBillOrder) return;
+    if (billSecondsLeft <= 0) {
+      void dismissDigitalBill(digitalBillOrder);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setBillSecondsLeft((prev) => prev - 1);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [digitalBillOrder, billSecondsLeft]);
+
+  const handleConfirmCustomerCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTargetOrder || !currentUser) return;
+    setIsCancelling(true);
+    setCancelFeedback(null);
+    try {
+      const reasonText = cancelReasonInput.trim() || 'Cancelled by customer prior to approval';
+      const serverCancel = await securityApi.cancelOrder(cancelTargetOrder.id, reasonText);
+      if (serverCancel.ok) {
+        setCancelTargetOrder(null);
+        setCancelReasonInput('');
+        await loadOrders();
+        return;
+      }
+      if (!serverCancel.unavailable) {
+        setCancelFeedback(serverCancel.error || 'Could not cancel order.');
+        return;
+      }
+
+      const custId = currentUser.customerId || currentUser.id;
+      const res = await clothingDb.customerCancelPendingOrder(
+        cancelTargetOrder.id,
+        custId,
+        reasonText
+      );
+      if (!res.success) {
+        setCancelFeedback(res.error || 'Could not cancel order.');
+      } else {
+        if (res.order) setSelectedOrder(res.order);
+        setCancelTargetOrder(null);
+        setCancelReasonInput('');
+        await loadOrders();
+      }
+    } finally {
+      setIsCancelling(false);
+    }
+  };
 
   const [guestOrderNumber, setGuestOrderNumber] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
@@ -155,7 +231,7 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
             <button
               type="submit"
               disabled={isSearchingGuest}
-              className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs rounded-xl shadow-2xs transition-colors cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors cursor-pointer"
             >
               {isSearchingGuest ? 'Verifying Order...' : 'Verify & Track Order Status'}
             </button>
@@ -178,18 +254,24 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
 
   const getStatusBadge = (status: CentralOrderStatus) => {
     switch (status) {
+      case 'Pending':
+        return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">Pending (Awaiting Approval)</span>;
       case 'Submitted':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700">Submitted</span>;
       case 'Pending Approval':
-        return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 animate-pulse">Pending Approval</span>;
+        return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">Pending Approval</span>;
       case 'Approved':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800">Approved by Admin</span>;
       case 'Billed':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Billed & Invoiced</span>;
       case 'Ready for Dispatch':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-purple-100 text-purple-800">Ready for Dispatch</span>;
+      case 'Partially Dispatched':
+        return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">Partially Dispatched</span>;
       case 'Dispatched':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800">Dispatched (Cargo In Transit)</span>;
+      case 'Closed':
+        return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-200 text-slate-800">Closed</span>;
       case 'Completed':
         return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-600 text-white">Delivered & Completed</span>;
       case 'Rejected':
@@ -202,8 +284,7 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
   };
 
   const steps: CentralOrderStatus[] = [
-    'Submitted',
-    'Pending Approval',
+    'Pending',
     'Approved',
     'Billed',
     'Ready for Dispatch',
@@ -212,6 +293,9 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
   ];
 
   const getStepIndex = (status: CentralOrderStatus) => {
+    if (status === 'Submitted' || status === 'Pending Approval') return 0;
+    if (status === 'Partially Dispatched') return 4;
+    if (status === 'Closed') return 5;
     return steps.indexOf(status);
   };
 
@@ -300,7 +384,7 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
                 <div
                   key={ord.id}
                   onClick={() => setSelectedOrder(ord)}
-                  className={`p-4 rounded-2xl border transition-all cursor-pointer text-xs space-y-2 ${
+                  className={`p-4 rounded-2xl border transition-colors cursor-pointer text-xs space-y-2 ${
                     selectedOrder?.id === ord.id
                       ? 'bg-amber-50/80 border-amber-300 shadow-xs'
                       : 'bg-white hover:bg-slate-50 border-slate-200'
@@ -353,7 +437,25 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
                       Submitted on {selectedOrder.submissionDate.replace('T', ' ').slice(0, 16)} by User {selectedOrder.userNumber}
                     </p>
                   </div>
-                  <div>{getStatusBadge(selectedOrder.status)}</div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {getStatusBadge(selectedOrder.status)}
+                    {currentUser &&
+                      (selectedOrder.status === 'Pending' ||
+                        selectedOrder.status === 'Pending Approval' ||
+                        selectedOrder.status === 'Submitted') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelFeedback(null);
+                            setCancelReasonInput('');
+                            setCancelTargetOrder(selectedOrder);
+                          }}
+                          className="px-3 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-[11px] font-bold cursor-pointer"
+                        >
+                          Cancel Order
+                        </button>
+                      )}
+                  </div>
                 </div>
 
                 {/* Status Progression Bar */}
@@ -371,7 +473,7 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
                         return (
                           <div
                             key={st}
-                            className={`p-2 rounded-xl text-center border text-[10px] font-bold transition-all ${
+                            className={`p-2 rounded-xl text-center border text-[10px] font-bold transition-colors ${
                               isCurrent
                                 ? 'bg-amber-500 text-slate-950 border-amber-600 ring-2 ring-amber-400/40 shadow-xs'
                                 : isDone
@@ -486,6 +588,169 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
                 Select an order on the left to view detailed variant quantities and live status.
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* CUSTOMER PENDING ORDER CANCELLATION MODAL */}
+      {cancelTargetOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <form
+            onSubmit={handleConfirmCustomerCancel}
+            className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Cancel Pending Order {cancelTargetOrder.orderNumber}?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCancelTargetOrder(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {cancelFeedback && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl">
+                {cancelFeedback}
+              </div>
+            )}
+            <p className="text-slate-600">
+              Pending orders can be cancelled freely before Admin Approval. Once approved by administration, please contact the wholesale desk.
+            </p>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Cancellation Reason (Optional)
+              </label>
+              <input
+                type="text"
+                value={cancelReasonInput}
+                onChange={(e) => setCancelReasonInput(e.target.value)}
+                placeholder="e.g. Updating assortment quantities"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCancelTargetOrder(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Keep Order
+              </button>
+              <button
+                type="submit"
+                disabled={isCancelling}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                {isCancelling ? 'Cancelling...' : 'Confirm Cancel Order'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 10-SECOND AUTO-CLOSING POST-DISPATCH DIGITAL BILL POPUP */}
+      {digitalBillOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-2xl overflow-hidden text-xs">
+            <div className="bg-[#143f2c] text-white p-4 sm:p-5 flex items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-[11px] text-[#efebe0]/80 font-mono">
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>DISPATCHED DIGITAL BILL</span>
+                </div>
+                <h3 className="text-base font-bold mt-0.5">
+                  Order {digitalBillOrder.orderNumber}{' '}
+                  {digitalBillOrder.invoiceNumber && `· Inv #${digitalBillOrder.invoiceNumber}`}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-white/15 font-mono font-bold text-[11px] tabular-nums">
+                  Auto-closing in {billSecondsLeft}s
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void dismissDigitalBill(digitalBillOrder)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-white cursor-pointer"
+                  aria-label="Close Digital Bill"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="flex flex-wrap justify-between gap-2 text-[11px] bg-[#efebe0]/60 p-3 rounded-xl border border-[#d8d1c2]">
+                <div>
+                  <span className="text-slate-500 block">Billed To:</span>
+                  <strong className="text-[#143f2c]">
+                    {digitalBillOrder.businessName} ({digitalBillOrder.userNumber})
+                  </strong>
+                </div>
+                <div className="text-right">
+                  <span className="text-slate-500 block">Transporter / Bilty:</span>
+                  <strong className="font-mono text-[#143f2c]">
+                    {digitalBillOrder.transporterName || 'Cargo Express'} ·{' '}
+                    {digitalBillOrder.trackingNumber || 'Dispatched'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="border border-[#d8d1c2] rounded-xl overflow-hidden">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[#efebe0] text-[#143f2c] font-bold">
+                    <tr>
+                      <th className="px-3 py-2">Garment</th>
+                      <th className="px-3 py-2 text-center">Qty</th>
+                      <th className="px-3 py-2 text-right">Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#d8d1c2]">
+                    {digitalBillOrder.items.map((it) => {
+                      const q = it.billedQuantity || it.approvedQuantity || it.requestedQuantity;
+                      return (
+                        <tr key={it.id}>
+                          <td className="px-3 py-2">
+                            <span className="font-semibold text-[#143f2c]">{it.productName}</span>{' '}
+                            <span className="text-slate-500">
+                              ({it.size}/{it.color})
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-center font-mono">
+                            {q} {it.unit}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">
+                            ₹{Number(it.unitPrice * q).toLocaleString('en-IN')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200 font-mono">
+                <span className="text-slate-500">
+                  Subtotal ₹{Number(digitalBillOrder.subtotal).toLocaleString('en-IN')} + GST ₹
+                  {Number(digitalBillOrder.gstAmount).toLocaleString('en-IN')}
+                </span>
+                <span className="text-base font-bold text-emerald-700">
+                  Total ₹{Number(digitalBillOrder.grandTotal).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void dismissDigitalBill(digitalBillOrder)}
+                  className="px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold rounded-xl cursor-pointer"
+                >
+                  Close Digital Bill ({billSecondsLeft}s)
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

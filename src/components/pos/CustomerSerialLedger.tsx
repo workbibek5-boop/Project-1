@@ -70,12 +70,15 @@ export const CustomerSerialLedger: React.FC = () => {
   const [advanceStaff, setAdvanceStaff] = useState('Admin Desk');
   const [isSubmittingAdvance, setIsSubmittingAdvance] = useState(false);
   const [advanceSuccessMsg, setAdvanceSuccessMsg] = useState<string | null>(null);
+  const [advanceErrorMsg, setAdvanceErrorMsg] = useState<string | null>(null);
 
   // Allocate Advance Modal State
   const [invoiceToAllocate, setInvoiceToAllocate] = useState<CashSale | null>(null);
   const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>('');
   const [allocationAmount, setAllocationAmount] = useState<number>(0);
   const [isSubmittingAllocation, setIsSubmittingAllocation] = useState(false);
+  const [allocationErrorMsg, setAllocationErrorMsg] = useState<string | null>(null);
+  const [ledgerActionNotice, setLedgerActionNotice] = useState<string | null>(null);
 
   // Statement Print Modal State
   const [showStatementModal, setShowStatementModal] = useState(false);
@@ -290,12 +293,13 @@ export const CustomerSerialLedger: React.FC = () => {
   const handleRecordAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCustomer) return;
+    setAdvanceErrorMsg(null);
     if (advanceAmount <= 0) {
-      alert('Advance deposit amount must be greater than NPR 0.');
+      setAdvanceErrorMsg('Advance deposit amount must be greater than NPR 0.');
       return;
     }
     if (!advanceReference.trim()) {
-      alert('Reference / Transaction ID is mandatory for advance deposit proof.');
+      setAdvanceErrorMsg('Reference / Transaction ID is mandatory for advance deposit proof.');
       return;
     }
 
@@ -321,7 +325,7 @@ export const CustomerSerialLedger: React.FC = () => {
         setAdvanceNotes('');
       }, 1200);
     } else {
-      alert(res.error || 'Failed to record customer advance.');
+      setAdvanceErrorMsg(res.error || 'Failed to record customer advance.');
     }
   };
 
@@ -329,8 +333,9 @@ export const CustomerSerialLedger: React.FC = () => {
   const handleAllocateAdvanceToBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!invoiceToAllocate || !selectedAdvanceId) return;
+    setAllocationErrorMsg(null);
     if (allocationAmount <= 0) {
-      alert('Allocation amount must be greater than NPR 0.');
+      setAllocationErrorMsg('Allocation amount must be greater than NPR 0.');
       return;
     }
 
@@ -339,10 +344,13 @@ export const CustomerSerialLedger: React.FC = () => {
     setIsSubmittingAllocation(false);
 
     if (res.success) {
-      alert(`Successfully allocated ${formatNpr(allocationAmount)} from advance to Invoice #${invoiceToAllocate.invoiceNumber}!`);
+      const invNum = invoiceToAllocate.invoiceNumber;
+      const amt = allocationAmount;
       setInvoiceToAllocate(null);
+      setLedgerActionNotice(`Successfully allocated ${formatNpr(amt)} from advance to Invoice #${invNum}!`);
+      setTimeout(() => setLedgerActionNotice(null), 4000);
     } else {
-      alert(res.error || 'Failed to allocate customer advance.');
+      setAllocationErrorMsg(res.error || 'Failed to allocate customer advance.');
     }
   };
 
@@ -432,6 +440,18 @@ export const CustomerSerialLedger: React.FC = () => {
             <p className="text-xs text-slate-500">
               Complete transaction history, order records, bill payments, and category balances by Customer Serial Number.
             </p>
+            {ledgerActionNotice && (
+              <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-center justify-between gap-2">
+                <span>{ledgerActionNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setLedgerActionNotice(null)}
+                  className="text-amber-700 font-bold hover:underline cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Search Input for Serial Number or Customer */}
@@ -1348,6 +1368,11 @@ export const CustomerSerialLedger: React.FC = () => {
                 <span>{advanceSuccessMsg}</span>
               </div>
             )}
+            {advanceErrorMsg && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold">
+                {advanceErrorMsg}
+              </div>
+            )}
 
             <form onSubmit={handleRecordAdvance} className="space-y-3.5 text-xs">
               <div>
@@ -1467,6 +1492,11 @@ export const CustomerSerialLedger: React.FC = () => {
             </div>
 
             <form onSubmit={handleAllocateAdvanceToBill} className="space-y-3.5 text-xs">
+              {allocationErrorMsg && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold">
+                  {allocationErrorMsg}
+                </div>
+              )}
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">
                   Select Advance Deposit Credit Source *

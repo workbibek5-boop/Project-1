@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
-import { ClothingProduct, ProductVariant, PurchaseItem, PurchaseRecord, WholesaleSupplier, SupplierPaymentRecord } from '../../db/indexedDb';
+import { clothingDb, ClothingProduct, ProductVariant, PurchaseItem, PurchaseRecord, WholesaleSupplier, SupplierPaymentRecord } from '../../db/indexedDb';
 import { Pagination } from '../common/Pagination';
 import { formatNpr } from '../../i18n';
 import {
@@ -42,9 +42,15 @@ export const PurchasesAndStockManager: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'purchases' | 'supplier_ap' | 'ledger'>('purchases');
 
-  // Pagination for purchases
+  // Pagination for purchases, suppliers, payments, and stock ledger
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(15);
+  const [supplierPage, setSupplierPage] = useState(1);
+  const [supplierPageSize, setSupplierPageSize] = useState(15);
+  const [spPayPage, setSpPayPage] = useState(1);
+  const [spPayPageSize, setSpPayPageSize] = useState(15);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageSize, setLedgerPageSize] = useState(20);
 
   // New Purchase Form State
   const [showPurchaseModal, setShowPurchaseModal] = useState(false);
@@ -55,6 +61,9 @@ export const PurchasesAndStockManager: React.FC = () => {
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
   const [purchaseNotes, setPurchaseNotes] = useState('');
   const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
+  const submittingPurchaseRef = useRef(false);
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const [purchaseFeedback, setPurchaseFeedback] = useState<string | null>(null);
 
   // Supplier Payment Form & Modal State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -66,6 +75,7 @@ export const PurchasesAndStockManager: React.FC = () => {
   const [supplierPayStaff, setSupplierPayStaff] = useState('Admin Desk');
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [paymentSuccessMsg, setPaymentSuccessMsg] = useState<string | null>(null);
+  const [paymentErrorMsg, setPaymentErrorMsg] = useState<string | null>(null);
 
   // Payment Voucher Print Modal
   const [selectedVoucherForPrint, setSelectedVoucherForPrint] = useState<SupplierPaymentRecord | null>(null);
@@ -74,7 +84,7 @@ export const PurchasesAndStockManager: React.FC = () => {
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
   const [selectedVarId, setSelectedVarId] = useState('');
   const [inboundQty, setInboundQty] = useState(20);
-  const [inboundCost, setInboundCost] = useState(550);
+  const [inboundCost, setInboundCost] = useState(products[0]?.purchaseCost || 550);
 
   // Stock Adjustment Form State
   const [showAdjustModal, setShowAdjustModal] = useState(false);
@@ -83,9 +93,25 @@ export const PurchasesAndStockManager: React.FC = () => {
   const [adjustType, setAdjustType] = useState<'adjustment' | 'damaged' | 'purchase_return'>('damaged');
   const [adjustDelta, setAdjustDelta] = useState(-5);
   const [adjustReason, setAdjustReason] = useState('Water damage during monsoon cargo transit');
+  const [adjustError, setAdjustError] = useState<string | null>(null);
 
-  const selectedProd = products.find((p) => p.id === selectedProdId);
-  const adjustProd = products.find((p) => p.id === adjustProdId);
+  // Synchronize default garment, variant & cost once products populate
+  useEffect(() => {
+    if (products.length > 0 && !selectedProdId) {
+      const first = products[0];
+      setSelectedProdId(first.id);
+      setInboundCost(first.purchaseCost || 0);
+      setSelectedVarId(first.variants?.[0]?.id || '');
+    }
+    if (products.length > 0 && !adjustProdId) {
+      const first = products[0];
+      setAdjustProdId(first.id);
+      setAdjustVarId(first.variants?.[0]?.id || '');
+    }
+  }, [products, selectedProdId, adjustProdId]);
+
+  const selectedProd = products.find((p) => p.id === selectedProdId) || products[0];
+  const adjustProd = products.find((p) => p.id === adjustProdId) || products[0];
 
   // Accounts Payable ledger calculations per supplier
   const supplierLedgerList = useMemo(() => {
@@ -138,18 +164,20 @@ export const PurchasesAndStockManager: React.FC = () => {
     setSupplierPayNotes('');
     setSupplierPayStaff('Admin Desk');
     setPaymentSuccessMsg(null);
+    setPaymentErrorMsg(null);
     setShowPaymentModal(true);
   };
 
   const handleConfirmSupplierPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSupplierForPayment) return;
+    setPaymentErrorMsg(null);
     if (supplierPayAmount <= 0) {
-      alert('Payment amount must be greater than NPR 0.');
+      setPaymentErrorMsg('Payment amount must be greater than NPR 0.');
       return;
     }
     if (!supplierPayRef.trim()) {
-      alert('Reference / Cheque Number is mandatory for supplier payment vouchers.');
+      setPaymentErrorMsg('Reference / Cheque Number is mandatory for supplier payment vouchers.');
       return;
     }
 
@@ -172,34 +200,26 @@ export const PurchasesAndStockManager: React.FC = () => {
       setTimeout(() => {
         setShowPaymentModal(false);
         setPaymentSuccessMsg(null);
-      }, 1200);
+      }, 900);
     } else {
-      alert(res.error || 'Failed to record supplier payment.');
+      setPaymentErrorMsg(res.error || 'Failed to record supplier payment.');
     }
   };
 
-  const handleAddItemToPurchase = () => {
-    if (!selectedProd) {
-      alert('Please select a garment.');
-      return;
-    }
-    if (inboundQty <= 0) {
-      alert('Quantity must be at least 1.');
-      return;
-    }
-
+  const buildCandidatePurchaseItem = (): PurchaseItem | null => {
+    if (!selectedProd || inboundQty <= 0) return null;
     const hasVariants = Boolean(selectedProd.variants && selectedProd.variants.length > 0);
     const variant = hasVariants
       ? selectedProd.variants.find((v) => v.id === selectedVarId) || selectedProd.variants[0]
       : null;
 
+    const safeCost = Math.max(0, Number(inboundCost) || 0);
     const variantId = variant?.id || `var-${selectedProd.id}-std`;
     const sku = variant?.sku || selectedProd.sku || 'SKU-STD';
     const size = variant?.size || 'Free Size';
     const color = variant?.color || 'Standard';
 
-    const lineTotal = inboundCost * inboundQty;
-    const newItem: PurchaseItem = {
+    return {
       productId: selectedProd.id,
       variantId,
       productName: selectedProd.name,
@@ -207,50 +227,123 @@ export const PurchasesAndStockManager: React.FC = () => {
       size,
       color,
       quantity: inboundQty,
-      unitCost: inboundCost,
-      lineTotal,
+      unitCost: safeCost,
+      lineTotal: safeCost * inboundQty,
     };
+  };
 
-    setPurchaseItems([...purchaseItems, newItem]);
+  const candidateItem = buildCandidatePurchaseItem();
+  const effectivePurchaseItems = purchaseItems.length > 0 ? purchaseItems : (candidateItem ? [candidateItem] : []);
+  const canConfirmPurchase =
+    !isSubmittingPurchase &&
+    supplierName.trim().length > 0 &&
+    effectivePurchaseItems.length > 0;
+
+  const handleAddItemToPurchase = () => {
+    setPurchaseError(null);
+    if (!selectedProd) {
+      setPurchaseError('Please select a garment first.');
+      return;
+    }
+    if (inboundQty <= 0) {
+      setPurchaseError('Quantity to add must be at least 1.');
+      return;
+    }
+    if (inboundCost < 0 || Number.isNaN(inboundCost)) {
+      setPurchaseError('Unit cost cannot be negative.');
+      return;
+    }
+
+    const newItem = buildCandidatePurchaseItem();
+    if (!newItem) return;
+
+    setPurchaseItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (it) =>
+          it.productId === newItem.productId &&
+          it.variantId === newItem.variantId &&
+          it.unitCost === newItem.unitCost
+      );
+      if (existingIdx >= 0) {
+        return prev.map((it, idx) =>
+          idx === existingIdx
+            ? {
+                ...it,
+                quantity: it.quantity + newItem.quantity,
+                lineTotal: (it.quantity + newItem.quantity) * it.unitCost,
+              }
+            : it
+        );
+      }
+      return [...prev, newItem];
+    });
   };
 
   const handleConfirmPurchase = async () => {
-    if (purchaseItems.length === 0) {
-      alert('Please add at least one item to the purchase receipt.');
+    if (submittingPurchaseRef.current) return;
+    setPurchaseError(null);
+
+    if (!supplierName.trim()) {
+      setPurchaseError('Please enter a supplier name.');
       return;
     }
-    if (isSubmittingPurchase) return; // Prevent duplicate clicks
+
+    const itemsToSubmit = purchaseItems.length > 0 ? purchaseItems : (candidateItem ? [candidateItem] : []);
+    if (itemsToSubmit.length === 0) {
+      setPurchaseError('Please select a valid garment and quantity (> 0) before confirming.');
+      return;
+    }
+
+    submittingPurchaseRef.current = true;
     setIsSubmittingPurchase(true);
 
-    const totalCost = purchaseItems.reduce((sum, item) => sum + item.lineTotal, 0);
-    const purchaseNumber = `PUR-2026-${String(purchases.length + 101).padStart(5, '0')}`;
+    try {
+      const totalCost = itemsToSubmit.reduce((sum, item) => sum + item.lineTotal, 0);
+      const purchaseNumber = await clothingDb.generateSequentialDocumentNumber(
+        'purchases',
+        `PUR-${new Date().getFullYear()}-`,
+        purchases.map((p) => p.purchaseNumber)
+      );
 
-    const res = await recordPurchase({
-      purchaseNumber,
-      supplierName: supplierName.trim(),
-      supplierBillNo: supplierBillNo.trim() || undefined,
-      supplierPhone: supplierPhone.trim() || undefined,
-      purchaseDate,
-      items: purchaseItems,
-      totalCost,
-      notes: purchaseNotes.trim() || undefined,
-    });
+      const res = await recordPurchase({
+        purchaseNumber,
+        supplierName: supplierName.trim(),
+        supplierBillNo: supplierBillNo.trim() || undefined,
+        supplierPhone: supplierPhone.trim() || undefined,
+        purchaseDate,
+        items: itemsToSubmit,
+        totalCost,
+        notes: purchaseNotes.trim() || undefined,
+      });
 
-    setIsSubmittingPurchase(false);
-
-    if (res.success) {
-      setShowPurchaseModal(false);
-      setPurchaseItems([]);
-      setPurchaseNotes('');
-    } else {
-      alert(`Purchase failed: ${res.error}`);
+      if (res.success) {
+        setShowPurchaseModal(false);
+        setPurchaseItems([]);
+        setSupplierBillNo('');
+        setPurchaseNotes('');
+        setInboundQty(1);
+        setPurchaseFeedback(`Purchase ${purchaseNumber} saved (${itemsToSubmit.length} item${itemsToSubmit.length > 1 ? 's' : ''}) and warehouse stock updated.`);
+        setTimeout(() => setPurchaseFeedback(null), 4000);
+      } else {
+        setPurchaseError(`Purchase failed: ${res.error || 'Unknown error'}`);
+      }
+    } finally {
+      setIsSubmittingPurchase(false);
+      submittingPurchaseRef.current = false;
     }
   };
 
   const handleConfirmAdjustment = async () => {
-    if (!adjustProd) return;
+    setAdjustError(null);
+    if (!adjustProd) {
+      setAdjustError('Please select a garment.');
+      return;
+    }
     const variant = adjustProd.variants.find((v) => v.id === adjustVarId) || adjustProd.variants[0];
-    if (!variant) return;
+    if (!variant) {
+      setAdjustError('Selected garment has no inventory variant to adjust.');
+      return;
+    }
 
     const res = await adjustVariantStock(
       adjustProd.id,
@@ -263,21 +356,21 @@ export const PurchasesAndStockManager: React.FC = () => {
     if (res.success) {
       setShowAdjustModal(false);
     } else {
-      alert(`Adjustment failed: ${res.error}`);
+      setAdjustError(`Adjustment failed: ${res.error}`);
     }
   };
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#d8d1c2] pb-5">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#143f2c] uppercase tracking-wider">
             <span>Inbound Inventory & Mill Purchases</span>
             <span aria-hidden="true">·</span>
-            <span>Accurate Stock Reconciliation</span>
+            <span>Stock Reconciliation</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#143f2c] mt-1">
             Purchases, Inbound Stock & Adjustments
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -287,39 +380,61 @@ export const PurchasesAndStockManager: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowAdjustModal(true)}
-            className="px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-2xs"
+            onClick={() => {
+              setAdjustError(null);
+              setShowAdjustModal(true);
+            }}
+            className="min-h-[42px] px-3.5 py-2 bg-white border border-[#d8d1c2] rounded-xl text-xs font-semibold text-[#143f2c] hover:bg-[#efebe0] flex items-center gap-1.5 shadow-2xs cursor-pointer"
           >
             <TrendingDown className="w-4 h-4 text-rose-600" />
             <span>Stock Adjustment / Damaged</span>
           </button>
           <button
-            onClick={() => setShowPurchaseModal(true)}
-            className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 flex items-center gap-1.5 shadow-sm"
+            onClick={() => {
+              setPurchaseError(null);
+              setShowPurchaseModal(true);
+            }}
+            className="min-h-[42px] px-4 py-2 bg-[#143f2c] text-white rounded-xl text-xs font-bold hover:bg-[#143f2c]/90 flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
-            <Plus className="w-4 h-4 text-amber-400" />
+            <Plus className="w-4 h-4 text-[#efebe0]" />
             <span>Record New Purchase</span>
           </button>
         </div>
       </div>
 
+      {purchaseFeedback && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{purchaseFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPurchaseFeedback(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Sub Tabs */}
-      <div className="flex gap-2 border-b border-slate-200 text-xs font-semibold overflow-x-auto">
+      <div className="flex gap-2 border-b border-[#d8d1c2] text-xs font-semibold overflow-x-auto">
         <button
           onClick={() => setActiveTab('purchases')}
-          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap ${
-            activeTab === 'purchases' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
+          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+            activeTab === 'purchases' ? 'border-[#143f2c] text-[#143f2c] font-bold' : 'border-transparent text-slate-500 hover:text-[#143f2c]'
           }`}
         >
           Purchase Records ({purchases.length})
         </button>
         <button
           onClick={() => setActiveTab('supplier_ap')}
-          className={`pb-2.5 px-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'supplier_ap' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
+          className={`pb-2.5 px-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            activeTab === 'supplier_ap' ? 'border-[#143f2c] text-[#143f2c] font-bold' : 'border-transparent text-slate-500 hover:text-[#143f2c]'
           }`}
         >
-          <Building2 className="w-3.5 h-3.5 text-amber-500" />
+          <Building2 className="w-3.5 h-3.5 text-[#143f2c]" />
           <span>Supplier Accounts Payable (A/P) ({suppliers.length})</span>
           {totalApPayableNpr > 0 && (
             <span className="ml-1 text-[10px] bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded-full font-mono">
@@ -329,8 +444,8 @@ export const PurchasesAndStockManager: React.FC = () => {
         </button>
         <button
           onClick={() => setActiveTab('ledger')}
-          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap ${
-            activeTab === 'ledger' ? 'border-slate-900 text-slate-900 font-bold' : 'border-transparent text-slate-500'
+          className={`pb-2.5 px-3 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+            activeTab === 'ledger' ? 'border-[#143f2c] text-[#143f2c] font-bold' : 'border-transparent text-slate-500 hover:text-[#143f2c]'
           }`}
         >
           All Stock Movements Audit ({stockMovements.length})
@@ -361,7 +476,12 @@ export const PurchasesAndStockManager: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  purchases.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage).map((p) => (
+                  purchases
+                    .slice(
+                      (Math.min(currentPage, Math.max(1, Math.ceil(purchases.length / itemsPerPage))) - 1) * itemsPerPage,
+                      Math.min(currentPage, Math.max(1, Math.ceil(purchases.length / itemsPerPage))) * itemsPerPage
+                    )
+                    .map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">{p.purchaseNumber}</td>
                       <td className="py-3 px-4 font-mono text-slate-500">{p.purchaseDate}</td>
@@ -382,7 +502,7 @@ export const PurchasesAndStockManager: React.FC = () => {
           </div>
 
           <Pagination
-            currentPage={currentPage}
+            currentPage={Math.min(currentPage, Math.max(1, Math.ceil(purchases.length / itemsPerPage)))}
             totalItems={purchases.length}
             itemsPerPage={itemsPerPage}
             onPageChange={setCurrentPage}
@@ -461,7 +581,12 @@ export const PurchasesAndStockManager: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    supplierLedgerList.map((row) => (
+                    supplierLedgerList
+                      .slice(
+                        (Math.min(supplierPage, Math.max(1, Math.ceil(supplierLedgerList.length / supplierPageSize))) - 1) * supplierPageSize,
+                        Math.min(supplierPage, Math.max(1, Math.ceil(supplierLedgerList.length / supplierPageSize))) * supplierPageSize
+                      )
+                      .map((row) => (
                       <tr key={row.supplier.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4">
                           <div className="font-bold text-slate-900">{row.supplier.name}</div>
@@ -502,6 +627,14 @@ export const PurchasesAndStockManager: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              currentPage={Math.min(supplierPage, Math.max(1, Math.ceil(supplierLedgerList.length / supplierPageSize)))}
+              totalItems={supplierLedgerList.length}
+              itemsPerPage={supplierPageSize}
+              onPageChange={setSupplierPage}
+              onItemsPerPageChange={setSupplierPageSize}
+              pageSizeOptions={[10, 15, 25, 50]}
+            />
           </div>
 
           {/* Supplier Payment Vouchers Log */}
@@ -532,7 +665,12 @@ export const PurchasesAndStockManager: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    supplierPayments.map((sp) => (
+                    supplierPayments
+                      .slice(
+                        (Math.min(spPayPage, Math.max(1, Math.ceil(supplierPayments.length / spPayPageSize))) - 1) * spPayPageSize,
+                        Math.min(spPayPage, Math.max(1, Math.ceil(supplierPayments.length / spPayPageSize))) * spPayPageSize
+                      )
+                      .map((sp) => (
                       <tr key={sp.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-mono font-bold text-slate-900">{sp.id.slice(0, 14)}</td>
                         <td className="py-3 px-4 font-mono text-slate-600">{sp.paymentDate}</td>
@@ -561,6 +699,14 @@ export const PurchasesAndStockManager: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              currentPage={Math.min(spPayPage, Math.max(1, Math.ceil(supplierPayments.length / spPayPageSize)))}
+              totalItems={supplierPayments.length}
+              itemsPerPage={spPayPageSize}
+              onPageChange={setSpPayPage}
+              onItemsPerPageChange={setSpPayPageSize}
+              pageSizeOptions={[10, 15, 25, 50]}
+            />
           </div>
         </div>
       )}
@@ -583,7 +729,12 @@ export const PurchasesAndStockManager: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
-                {stockMovements.map((m) => (
+                {stockMovements
+                  .slice(
+                    (Math.min(ledgerPage, Math.max(1, Math.ceil(stockMovements.length / ledgerPageSize))) - 1) * ledgerPageSize,
+                    Math.min(ledgerPage, Math.max(1, Math.ceil(stockMovements.length / ledgerPageSize))) * ledgerPageSize
+                  )
+                  .map((m) => (
                   <tr key={m.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">
                       {m.timestamp.slice(0, 16).replace('T', ' ')}
@@ -612,6 +763,14 @@ export const PurchasesAndStockManager: React.FC = () => {
               </tbody>
             </table>
           </div>
+          <Pagination
+            currentPage={Math.min(ledgerPage, Math.max(1, Math.ceil(stockMovements.length / ledgerPageSize)))}
+            totalItems={stockMovements.length}
+            itemsPerPage={ledgerPageSize}
+            onPageChange={setLedgerPage}
+            onItemsPerPageChange={setLedgerPageSize}
+            pageSizeOptions={[10, 20, 50, 100]}
+          />
         </div>
       )}
 
@@ -619,20 +778,32 @@ export const PurchasesAndStockManager: React.FC = () => {
       {/* MODAL: RECORD NEW INCOMING PURCHASE */}
       {/* ========================================================================= */}
       {showPurchaseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex justify-between items-center border-b border-slate-200 pb-3">
-              <h3 className="text-base font-bold text-slate-900">Record Mill Stock Purchase</h3>
-              <button onClick={() => setShowPurchaseModal(false)} className="text-slate-400 hover:text-slate-700 font-bold text-lg">
-                &times;
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#143f2c]/75">
+          <div className="bg-white rounded-2xl shadow-2xl border border-[#d8d1c2] max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex justify-between items-center border-b border-[#d8d1c2] pb-3">
+              <h3 className="text-base font-bold text-[#143f2c]">Record Mill Stock Purchase</h3>
+              <button
+                type="button"
+                onClick={() => setShowPurchaseModal(false)}
+                className="text-slate-400 hover:text-[#143f2c] p-1 rounded-lg cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
+
+            {purchaseError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{purchaseError}</span>
+              </div>
+            )}
 
             <div className="space-y-3 text-xs">
               {suppliers.length > 0 && (
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-1">
-                    <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                    <Building2 className="w-3.5 h-3.5 text-[#143f2c]" />
                     <span>Select Supplier / Mill from Directory (Optional)</span>
                   </label>
                   <select
@@ -644,7 +815,7 @@ export const PurchasesAndStockManager: React.FC = () => {
                       }
                     }}
                     defaultValue=""
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs text-slate-900 focus:bg-white"
+                    className="w-full bg-[#efebe0]/50 border border-[#d8d1c2] rounded-xl p-2 text-xs text-[#26364A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#c6a87b]"
                   >
                     <option value="">-- Choose Existing Mill / Supplier --</option>
                     {suppliers.map((s) => (
@@ -658,45 +829,50 @@ export const PurchasesAndStockManager: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Supplier Name *</label>
+                  <label className="block font-semibold text-[#143f2c] mb-1">Supplier Name *</label>
                   <input
                     type="text"
                     required
                     value={supplierName}
                     onChange={(e) => setSupplierName(e.target.value)}
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2"
+                    className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2 focus:outline-none focus:ring-2 focus:ring-[#c6a87b]"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Supplier Bill / Invoice No</label>
+                  <label className="block font-semibold text-[#143f2c] mb-1">Supplier Bill / Invoice No</label>
                   <input
                     type="text"
                     value={supplierBillNo}
                     onChange={(e) => setSupplierBillNo(e.target.value)}
                     placeholder="e.g. MILL-INV-9901"
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono"
+                    className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2 font-mono focus:outline-none focus:ring-2 focus:ring-[#c6a87b]"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Purchase Date *</label>
+                  <label className="block font-semibold text-[#143f2c] mb-1">Purchase Date *</label>
                   <input
                     type="date"
                     required
                     value={purchaseDate}
                     onChange={(e) => setPurchaseDate(e.target.value)}
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono"
+                    className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2 font-mono focus:outline-none focus:ring-2 focus:ring-[#c6a87b]"
                   />
                 </div>
               </div>
 
               {/* Add item bar */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <span className="font-bold text-slate-900 block text-[11px] uppercase">Add Inbound Garment Variant</span>
+              <div className="p-3.5 bg-[#efebe0]/60 border border-[#d8d1c2] rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#143f2c] text-[11px] uppercase tracking-wider">Inbound Garment Item</span>
+                  <span className="text-[11px] text-[#143f2c]">
+                    Confirm 1 item directly below, or click <strong>+ Add to Purchase List</strong> for multiple items.
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                   <div className="sm:col-span-2">
-                    <label className="block text-[10px] text-slate-500">Garment</label>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Garment *</label>
                     <select
-                      value={selectedProdId}
+                      value={selectedProd?.id || ''}
                       onChange={(e) => {
                         const newId = e.target.value;
                         setSelectedProdId(newId);
@@ -710,7 +886,7 @@ export const PurchasesAndStockManager: React.FC = () => {
                           }
                         }
                       }}
-                      className="w-full bg-white border border-slate-300 rounded p-1.5"
+                      className="w-full bg-white border border-[#d8d1c2] rounded-lg p-2 text-xs text-[#26364A]"
                     >
                       {products.map((p) => (
                         <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>
@@ -719,75 +895,109 @@ export const PurchasesAndStockManager: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-[10px] text-slate-500">Variant (Size/Color)</label>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Variant (Size/Color)</label>
                     {selectedProd?.variants && selectedProd.variants.length > 0 ? (
                       <select
-                        value={selectedVarId}
+                        value={selectedVarId || selectedProd.variants[0].id}
                         onChange={(e) => setSelectedVarId(e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded p-1.5 font-bold"
+                        className="w-full bg-white border border-[#d8d1c2] rounded-lg p-2 font-semibold text-xs text-[#143f2c]"
                       >
                         {selectedProd.variants.map((v) => (
                           <option key={v.id} value={v.id}>{v.size} - {v.color} (Stock: {v.stock})</option>
                         ))}
                       </select>
                     ) : (
-                      <div className="w-full bg-slate-100 border border-slate-200 rounded p-1.5 text-slate-500 italic text-[11px]">
+                      <div className="w-full bg-white border border-[#d8d1c2] rounded-lg p-2 text-slate-500 italic text-[11px]">
                         Standard Item
                       </div>
                     )}
                   </div>
 
                   <div>
-                    <label className="block text-[10px] text-slate-500">Qty to Add</label>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Qty *</label>
                     <input
                       type="number"
                       min={1}
-                      value={inboundQty}
-                      onChange={(e) => setInboundQty(parseInt(e.target.value) || 1)}
-                      className="w-full bg-white border border-slate-300 rounded p-1.5 font-mono font-bold"
+                      value={inboundQty || ''}
+                      onChange={(e) => setInboundQty(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                      className="w-full bg-white border border-[#d8d1c2] rounded-lg p-2 font-mono font-bold text-[#143f2c]"
                     />
                   </div>
                 </div>
 
-                <div className="flex justify-between items-center pt-1">
-                  <div className="text-[11px] text-slate-500">
-                    Unit Cost: <strong className="font-mono text-slate-900">{settings.currency} {inboundCost}</strong>
+                <div className="flex flex-wrap justify-between items-center gap-3 pt-1">
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                      Unit Cost ({settings.currency}):
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={inboundCost}
+                      onChange={(e) => setInboundCost(Math.max(0, parseFloat(e.target.value) || 0))}
+                      className="w-28 bg-white border border-[#d8d1c2] rounded-lg px-2.5 py-1.5 font-mono font-bold text-[#143f2c]"
+                    />
                   </div>
                   <button
                     type="button"
                     onClick={handleAddItemToPurchase}
-                    className="px-3 py-1 bg-slate-900 text-white rounded font-bold text-[11px] hover:bg-slate-800"
+                    className="min-h-[38px] px-3.5 py-1.5 bg-[#c6a87b] text-[#143f2c] rounded-lg font-bold text-[11px] hover:bg-[#143f2c] cursor-pointer transition-colors"
                   >
                     + Add to Purchase List
                   </button>
                 </div>
               </div>
 
-              {/* Items on Purchase List */}
-              <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                {purchaseItems.map((item, idx) => (
-                  <div key={idx} className="p-2 bg-slate-100 rounded flex justify-between items-center">
-                    <div>
-                      <span className="font-bold">{item.productName}</span> ({item.size}/{item.color}) × {item.quantity} pcs
+              {/* Items on Purchase List (or Direct Selection Preview) */}
+              {purchaseItems.length > 0 ? (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {purchaseItems.map((item, idx) => (
+                    <div key={`${item.productId}-${item.variantId}-${idx}`} className="p-2.5 bg-[#efebe0] border border-[#d8d1c2] rounded-xl flex justify-between items-center">
+                      <div>
+                        <span className="font-bold text-[#143f2c]">{item.productName}</span> ({item.size}/{item.color}) × {item.quantity} pcs @ {settings.currency} {item.unitCost}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono font-bold text-[#143f2c]">{settings.currency} {item.lineTotal.toLocaleString('en-IN')}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseItems(purchaseItems.filter((_, i) => i !== idx))}
+                          className="text-rose-600 hover:text-rose-800 cursor-pointer p-1"
+                          aria-label="Remove item"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono font-bold">{settings.currency} {item.lineTotal.toLocaleString('en-IN')}</span>
-                      <button
-                        type="button"
-                        onClick={() => setPurchaseItems(purchaseItems.filter((_, i) => i !== idx))}
-                        className="text-rose-600 hover:text-rose-800"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                  ))}
+                </div>
+              ) : candidateItem ? (
+                <div className="p-2.5 bg-[#efebe0]/70 border border-[#d8d1c2] rounded-xl flex justify-between items-center text-[11px] text-[#26364A]">
+                  <div>
+                    <span className="font-semibold text-[#143f2c]">Ready to confirm directly: </span>
+                    <strong className="text-[#143f2c]">{candidateItem.productName}</strong> ({candidateItem.size}/{candidateItem.color}) × {candidateItem.quantity} pcs
                   </div>
-                ))}
+                  <span className="font-mono font-bold text-[#143f2c]">
+                    {settings.currency} {candidateItem.lineTotal.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ) : null}
+
+              <div>
+                <label className="block font-semibold text-[#143f2c] mb-1">Purchase Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={purchaseNotes}
+                  onChange={(e) => setPurchaseNotes(e.target.value)}
+                  placeholder="e.g. Lot inspection verified at Kathmandu warehouse"
+                  className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2"
+                />
               </div>
 
-              <div className="pt-2 border-t border-slate-200 flex justify-between items-center font-bold text-sm">
+              <div className="pt-2 border-t border-[#d8d1c2] flex justify-between items-center font-bold text-sm text-[#143f2c]">
                 <span>Total Inbound Cost:</span>
-                <span className="font-mono">
-                  {settings.currency} {purchaseItems.reduce((s, i) => s + i.lineTotal, 0).toLocaleString('en-IN')}
+                <span className="font-mono tabular-nums">
+                  {settings.currency} {effectivePurchaseItems.reduce((s, i) => s + i.lineTotal, 0).toLocaleString('en-IN')}
                 </span>
               </div>
 
@@ -795,15 +1005,15 @@ export const PurchasesAndStockManager: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowPurchaseModal(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50"
+                  className="min-h-[44px] px-4 py-2 border border-[#d8d1c2] rounded-xl text-[#26364A] hover:bg-[#efebe0] font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  disabled={isSubmittingPurchase || purchaseItems.length === 0}
+                  disabled={!canConfirmPurchase}
                   onClick={handleConfirmPurchase}
-                  className="px-5 py-2 bg-slate-900 text-white rounded-lg font-bold hover:bg-slate-800 disabled:opacity-50"
+                  className="min-h-[44px] px-5 py-2 bg-[#143f2c] text-white rounded-xl font-bold hover:bg-[#143f2c]/90 disabled:opacity-50 cursor-pointer"
                 >
                   {isSubmittingPurchase ? 'Recording & Incrementing Stock...' : 'Confirm Inbound Purchase'}
                 </button>
@@ -817,17 +1027,29 @@ export const PurchasesAndStockManager: React.FC = () => {
       {/* MODAL: STOCK ADJUSTMENT / DAMAGED GOODS */}
       {/* ========================================================================= */}
       {showAdjustModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900">Stock Adjustment & Damaged Goods</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#143f2c]/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-[#d8d1c2] max-w-md w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-[#143f2c]">Stock Adjustment & Damaged Goods</h3>
+
+            {adjustError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{adjustError}</span>
+              </div>
+            )}
 
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Select Garment</label>
                 <select
-                  value={adjustProdId}
-                  onChange={(e) => setAdjustProdId(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded p-2"
+                  value={adjustProd?.id || ''}
+                  onChange={(e) => {
+                    const newId = e.target.value;
+                    setAdjustProdId(newId);
+                    const p = products.find((x) => x.id === newId);
+                    setAdjustVarId(p?.variants?.[0]?.id || '');
+                  }}
+                  className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2"
                 >
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>
@@ -838,9 +1060,9 @@ export const PurchasesAndStockManager: React.FC = () => {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Select Variant (Size/Color)</label>
                 <select
-                  value={adjustVarId}
+                  value={adjustVarId || adjustProd?.variants?.[0]?.id || ''}
                   onChange={(e) => setAdjustVarId(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded p-2 font-bold"
+                  className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2 font-bold"
                 >
                   {adjustProd?.variants.map((v) => (
                     <option key={v.id} value={v.id}>{v.size} - {v.color} (Current: {v.stock})</option>
@@ -854,7 +1076,7 @@ export const PurchasesAndStockManager: React.FC = () => {
                   <select
                     value={adjustType}
                     onChange={(e) => setAdjustType(e.target.value as any)}
-                    className="w-full bg-white border border-slate-300 rounded p-2"
+                    className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2"
                   >
                     <option value="damaged">Damaged Goods</option>
                     <option value="adjustment">Count Correction</option>
@@ -866,8 +1088,8 @@ export const PurchasesAndStockManager: React.FC = () => {
                   <input
                     type="number"
                     value={adjustDelta}
-                    onChange={(e) => setAdjustDelta(parseInt(e.target.value) || 0)}
-                    className="w-full bg-white border border-slate-300 rounded p-2 font-mono font-bold"
+                    onChange={(e) => setAdjustDelta(parseInt(e.target.value, 10) || 0)}
+                    className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2 font-mono font-bold"
                   />
                 </div>
               </div>
@@ -879,7 +1101,7 @@ export const PurchasesAndStockManager: React.FC = () => {
                   required
                   value={adjustReason}
                   onChange={(e) => setAdjustReason(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded p-2"
+                  className="w-full bg-white border border-[#d8d1c2] rounded-xl p-2"
                 />
               </div>
 
@@ -887,14 +1109,14 @@ export const PurchasesAndStockManager: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowAdjustModal(false)}
-                  className="px-3 py-1.5 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                  className="min-h-[40px] px-3 py-1.5 border border-[#d8d1c2] rounded-xl text-[#26364A] hover:bg-[#efebe0] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmAdjustment}
-                  className="px-4 py-1.5 bg-slate-900 text-white rounded font-bold hover:bg-slate-800"
+                  className="min-h-[40px] px-4 py-1.5 bg-[#143f2c] text-white rounded-xl font-bold hover:bg-[#143f2c]/90 cursor-pointer"
                 >
                   Save Adjustment
                 </button>
@@ -908,26 +1130,33 @@ export const PurchasesAndStockManager: React.FC = () => {
       {/* MODAL: RECORD SUPPLIER PAYMENT */}
       {/* ========================================================================= */}
       {showPaymentModal && selectedSupplierForPayment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#143f2c]/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-xl border border-[#d8d1c2] max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#d8d1c2] pb-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <Wallet className="w-5 h-5 text-amber-500" />
+                <h3 className="text-base font-bold text-[#143f2c] flex items-center gap-2">
+                  <Wallet className="w-5 h-5 text-[#143f2c]" />
                   <span>Record Supplier Payment</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Payment to: <strong className="text-slate-900">{selectedSupplierForPayment.name}</strong>
+                  Payment to: <strong className="text-[#143f2c]">{selectedSupplierForPayment.name}</strong>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowPaymentModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+                className="text-slate-400 hover:text-[#143f2c] p-1 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {paymentErrorMsg && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{paymentErrorMsg}</span>
+              </div>
+            )}
 
             {paymentSuccessMsg && (
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">

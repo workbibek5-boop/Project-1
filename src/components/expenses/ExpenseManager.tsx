@@ -176,9 +176,10 @@ export const ExpenseManager: React.FC = () => {
     }
   };
 
-  const handleDelete = async (exp: WholesaleExpense) => {
-    if (!confirm(`Delete expense "${exp.description}" (${formatNpr(exp.amount)})?`)) return;
-    await deleteExpense(exp.id);
+  const [pendingDeleteExpense, setPendingDeleteExpense] = useState<WholesaleExpense | null>(null);
+
+  const handleDelete = (exp: WholesaleExpense) => {
+    setPendingDeleteExpense(exp);
   };
 
   return (
@@ -475,6 +476,40 @@ export const ExpenseManager: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteExpense && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+              <span>Delete Expense Entry?</span>
+            </div>
+            <p className="text-slate-600">
+              Delete <strong>{pendingDeleteExpense.description}</strong> ({formatNpr(pendingDeleteExpense.amount)}) from the expense ledger?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteExpense(null)}
+                className="px-3.5 py-2 border border-slate-300 text-slate-700 rounded-lg font-semibold hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = pendingDeleteExpense.id;
+                  setPendingDeleteExpense(null);
+                  await deleteExpense(id);
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+              >
+                Delete Expense
+              </button>
+            </div>
           </div>
         </div>
       )}

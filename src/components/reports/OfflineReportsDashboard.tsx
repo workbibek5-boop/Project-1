@@ -6,6 +6,7 @@
 import React, { useState, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
 import { formatNpr } from '../../i18n';
+import { CompanyBrandMark } from '../common/CompanyBrandMark';
 import {
   TrendingUp,
   Package,
@@ -46,6 +47,53 @@ export const OfflineReportsDashboard: React.FC = () => {
   >('overview');
 
   const [dateRangeFilter, setDateRangeFilter] = useState<'today' | '7days' | 'month' | 'all'>('today');
+  const [customerReportStatusFilter, setCustomerReportStatusFilter] = useState<
+    'ALL' | 'active' | 'pending' | 'suspended' | 'rejected' | 'archived'
+  >('ALL');
+
+  const getCustomerLifecycleStatus = (c: (typeof customers)[number]) => {
+    if (c.isArchived) {
+      return {
+        key: 'archived' as const,
+        label: 'Archived',
+        badgeClass: 'bg-slate-200 text-slate-800 border border-slate-300',
+      };
+    }
+    if (c.approvalStatus === 'rejected') {
+      return {
+        key: 'rejected' as const,
+        label: 'Rejected',
+        badgeClass: 'bg-rose-50 text-rose-800 border border-rose-200',
+      };
+    }
+    if (c.approvalStatus === 'pending' || c.status === 'inactive') {
+      return {
+        key: 'pending' as const,
+        label: 'Pending Approval',
+        badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200',
+      };
+    }
+    if (c.status === 'suspended') {
+      return {
+        key: 'suspended' as const,
+        label: 'Suspended',
+        badgeClass: 'bg-orange-50 text-orange-800 border border-orange-200',
+      };
+    }
+    return {
+      key: 'active' as const,
+      label: 'Active',
+      badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
+    };
+  };
+
+  const filteredReportCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      const life = getCustomerLifecycleStatus(c);
+      if (customerReportStatusFilter === 'ALL') return life.key !== 'archived';
+      return life.key === customerReportStatusFilter;
+    });
+  }, [customers, customerReportStatusFilter]);
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -235,7 +283,7 @@ export const OfflineReportsDashboard: React.FC = () => {
       `"${c.category}"`,
       `"${c.shortCode || ''}"`,
       `"${c.phone || ''}"`,
-      `"${c.status || 'active'}"`,
+      `"${getCustomerLifecycleStatus(c).label}"`,
       `"${c.registrationDate || ''}"`,
     ]);
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -251,14 +299,22 @@ export const OfflineReportsDashboard: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header and Date Filter */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#d8d1c2] pb-5">
         <div>
+          <CompanyBrandMark
+            logoUrl={settings.companyLogoUrl}
+            companyName={settings.tradingName || settings.businessName}
+            slogan={settings.slogan}
+            variant="light"
+            size="sm"
+            className="mb-2"
+          />
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
             <span>Offline Local Business Intelligence</span>
             <span aria-hidden="true">·</span>
-            <span>Zero-Cloud Real Calculations</span>
+            <span>India · INR · GST</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#143f2c] mt-1">
             Reports & Profitability Dashboard
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -600,59 +656,108 @@ export const OfflineReportsDashboard: React.FC = () => {
 
       {/* 5. CUSTOMER REPORTS TAB */}
       {activeReportTab === 'customers' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="bg-white border border-[#d8d1c2] rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#d8d1c2] pb-3">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Customer Accounts & Tier Allocations</h3>
-              <p className="text-xs text-slate-500">
-                {customers.length} registered buyers · C: {customers.filter((c) => c.category === 'C').length} · B: {customers.filter((c) => c.category === 'B').length} · F: {customers.filter((c) => c.category === 'F').length}
+              <h3 className="text-sm font-bold text-[#143f2c]">Customer Accounts & Lifecycle Status</h3>
+              <p className="text-xs text-slate-600">
+                {customers.filter((c) => !c.isArchived).length} active/pending/rejected directory ·{' '}
+                {customers.filter((c) => c.isArchived).length} archived · C:{' '}
+                {customers.filter((c) => !c.isArchived && c.category === 'C').length} · B:{' '}
+                {customers.filter((c) => !c.isArchived && c.category === 'B').length} · F:{' '}
+                {customers.filter((c) => !c.isArchived && c.category === 'F').length}
               </p>
             </div>
             <button
               onClick={exportCustomersCsv}
-              className="py-1.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs"
+              className="min-h-[40px] py-1.5 px-3 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
             >
-              <Download className="w-3.5 h-3.5 text-amber-400" />
+              <Download className="w-3.5 h-3.5 text-[#efebe0]" />
               <span>Export Customers CSV</span>
             </button>
           </div>
 
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-100 text-slate-500 text-[11px] font-semibold">
-                <th className="pb-2">Serial Code</th>
-                <th className="pb-2">Customer Name</th>
-                <th className="pb-2">Category</th>
-                <th className="pb-2">Phone</th>
-                <th className="pb-2">Status</th>
-                <th className="pb-2 text-right">Lifetime Purchases</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {customers.map((c) => {
-                const totalSpent = sales
-                  .filter((s) => s.customerId === c.id || s.customerSerial === c.serialNumber)
-                  .reduce((acc, s) => acc + s.grandTotal, 0);
+          {/* Lifecycle Status Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {(
+              [
+                { id: 'ALL', label: 'All Directory' },
+                { id: 'active', label: 'Active' },
+                { id: 'pending', label: 'Pending Approval' },
+                { id: 'suspended', label: 'Suspended' },
+                { id: 'rejected', label: 'Rejected' },
+                { id: 'archived', label: 'Archived' },
+              ] as const
+            ).map((pill) => {
+              const count = customers.filter((c) => {
+                const k = getCustomerLifecycleStatus(c).key;
+                return pill.id === 'ALL' ? k !== 'archived' : k === pill.id;
+              }).length;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setCustomerReportStatusFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                    customerReportStatusFilter === pill.id
+                      ? 'bg-[#143f2c] text-white'
+                      : 'bg-[#efebe0] text-[#143f2c] hover:bg-[#143f2c] hover:text-[#efebe0]'
+                  }`}
+                >
+                  <span>{pill.label}</span>
+                  <span className="text-[10px] font-mono opacity-80">({count})</span>
+                </button>
+              );
+            })}
+          </div>
 
-                return (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 font-mono font-bold text-slate-900">{c.serialNumber || '—'}</td>
-                    <td className="py-2.5 text-slate-800 font-medium">{c.name}</td>
-                    <td className="py-2.5 font-bold">Category {c.category}</td>
-                    <td className="py-2.5 font-mono text-slate-600">{c.phone || '—'}</td>
-                    <td className="py-2.5">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        c.status === 'inactive' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                      }`}>
-                        {c.status || 'active'}
-                      </span>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#d8d1c2] text-[#143f2c] text-[11px] font-semibold">
+                  <th className="pb-2">Serial Code</th>
+                  <th className="pb-2">Customer Name</th>
+                  <th className="pb-2">Category</th>
+                  <th className="pb-2">Phone</th>
+                  <th className="pb-2">Status</th>
+                  <th className="pb-2 text-right">Lifetime Purchases</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredReportCustomers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      No customers found for the selected status filter.
                     </td>
-                    <td className="py-2.5 text-right font-mono font-bold text-slate-900">{formatNpr(totalSpent)}</td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ) : (
+                  filteredReportCustomers.map((c) => {
+                    const totalSpent = sales
+                      .filter((s) => s.customerId === c.id || s.customerSerial === c.serialNumber)
+                      .reduce((acc, s) => acc + s.grandTotal, 0);
+                    const life = getCustomerLifecycleStatus(c);
+
+                    return (
+                      <tr key={c.id} className="hover:bg-[#efebe0]/30">
+                        <td className="py-2.5 font-mono font-bold text-[#143f2c]">{c.serialNumber || '—'}</td>
+                        <td className="py-2.5 text-[#26364A] font-medium">{c.name}</td>
+                        <td className="py-2.5 font-bold">Category {c.category}</td>
+                        <td className="py-2.5 font-mono text-slate-600">{c.phone || '—'}</td>
+                        <td className="py-2.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${life.badgeClass}`}>
+                            {life.label}
+                          </span>
+                        </td>
+                        <td className="py-2.5 text-right font-mono font-bold text-[#143f2c]">
+                          {formatNpr(totalSpent)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

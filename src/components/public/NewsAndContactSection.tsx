@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 
 export const NewsAndContactSection: React.FC = () => {
-  const { settings } = useClothingWholesale();
+  const { settings, saveTradeInquiry } = useClothingWholesale();
   const { companySettings } = useWholesale();
 
   // Active Sub-view inside News & Contact: 'all' | 'announcements' | 'plans' | 'contact'
@@ -39,11 +39,14 @@ export const NewsAndContactSection: React.FC = () => {
     message: '',
   });
   const [submitted, setSubmitted] = useState(false);
+  const [savedInquiryRef, setSavedInquiryRef] = useState<string | null>(null);
+  const [inquiryError, setInquiryError] = useState<string | null>(null);
+  const [isSavingInquiry, setIsSavingInquiry] = useState(false);
 
   // Business contact data directly from admin-configured settings
   const configuredEmail = settings.email || companySettings.supportEmail || 'sales@example.com';
-  const configuredPhone = settings.phone || companySettings.primaryPhone || '+977-1-4220000';
-  const configuredAddress = settings.address || companySettings.registeredAddress || 'Kathmandu, Nepal';
+  const configuredPhone = settings.phone || companySettings.primaryPhone || '';
+  const configuredAddress = settings.address || companySettings.registeredAddress || 'Wholesale Distribution Office';
 
   // Configured WhatsApp number (sanitized for wa.me URL)
   const rawWhatsApp =
@@ -66,9 +69,29 @@ export const NewsAndContactSection: React.FC = () => {
   );
   const emailLink = `mailto:${configuredEmail}?subject=${emailSubject}&body=${emailBodyTemplate}`;
 
-  const handleSubmitInquiry = (e: React.FormEvent) => {
+  const handleSubmitInquiry = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitted(true);
+    setInquiryError(null);
+    setIsSavingInquiry(true);
+    try {
+      const res = await saveTradeInquiry({
+        businessName: inquiryForm.businessName,
+        contactName: inquiryForm.contactPerson,
+        phone: inquiryForm.phone,
+        city: inquiryForm.city,
+        message: inquiryForm.message,
+      });
+      if (!res.success) {
+        setInquiryError(res.error || 'Could not save inquiry. Please check required fields.');
+      } else {
+        setSavedInquiryRef(res.inquiry?.inquiryNumber || null);
+        setSubmitted(true);
+      }
+    } catch (err: any) {
+      setInquiryError(err?.message || 'Failed to save inquiry.');
+    } finally {
+      setIsSavingInquiry(false);
+    }
   };
 
   return (
@@ -77,9 +100,7 @@ export const NewsAndContactSection: React.FC = () => {
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200 pb-8">
         <div className="max-w-2xl">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            <span>Corporate Communications & Factory Dispatch Desk</span>
-            <span aria-hidden="true">·</span>
-            <span>Nepal & South Asia</span>
+            <span>Corporate Communications &amp; Wholesale Dispatch Desk</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 mt-1">
             News, Strategic Roadmap & Trade Inquiries
@@ -350,14 +371,20 @@ export const NewsAndContactSection: React.FC = () => {
               {submitted ? (
                 <div className="text-center py-10 space-y-3">
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                  <h4 className="text-base font-bold text-slate-900">Inquiry Logged Successfully</h4>
+                  <h4 className="text-base font-bold text-slate-900">Inquiry Saved &amp; Logged Successfully</h4>
+                  {savedInquiryRef && (
+                    <div className="inline-block px-3 py-1 bg-emerald-50 border border-emerald-200 rounded-lg font-mono text-xs font-bold text-emerald-800">
+                      Reference: {savedInquiryRef}
+                    </div>
+                  )}
                   <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                    Thank you. Your wholesale inquiry for <strong className="text-slate-900">{inquiryForm.businessName}</strong> has been logged directly with our Kathmandu sales desk.
+                    Thank you. Your wholesale inquiry for <strong className="text-slate-900">{inquiryForm.businessName}</strong> has been persisted in the central desk queue.
                   </p>
                   <div className="pt-3">
                     <button
                       onClick={() => {
                         setSubmitted(false);
+                        setSavedInquiryRef(null);
                         setInquiryForm({ businessName: '', contactPerson: '', phone: '', city: '', message: '' });
                       }}
                       className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl cursor-pointer"
@@ -368,6 +395,11 @@ export const NewsAndContactSection: React.FC = () => {
                 </div>
               ) : (
                 <form onSubmit={handleSubmitInquiry} className="space-y-4">
+                  {inquiryError && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium">
+                      {inquiryError}
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
@@ -447,10 +479,11 @@ export const NewsAndContactSection: React.FC = () => {
                     </p>
                     <button
                       type="submit"
-                      className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                      disabled={isSavingInquiry}
+                      className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-xs"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>Submit Inquiry</span>
+                      <span>{isSavingInquiry ? 'Saving Inquiry...' : 'Submit Inquiry'}</span>
                     </button>
                   </div>
                 </form>

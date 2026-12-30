@@ -36,7 +36,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
+    <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
       {/* Top Banner for System Mode & Currency Notice */}
       <div className="bg-slate-900 text-slate-300 text-xs py-1.5 px-4 sm:px-8 flex flex-wrap justify-between items-center gap-2">
         <div className="flex items-center gap-2">

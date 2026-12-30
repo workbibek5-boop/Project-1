@@ -33,7 +33,7 @@ export const ContactSection: React.FC = () => {
           Contact Our Wholesale Distribution Office
         </h1>
         <p className="mt-2 text-sm text-slate-600">
-          Reach our Kathmandu sales and logistics desk for bulk carton inquiries, inter-district freight coordination, or new retailer onboarding.
+          Reach our wholesale sales and logistics desk for bulk carton inquiries, freight coordination, or partner onboarding.
         </p>
       </div>
 
@@ -70,10 +70,10 @@ export const ContactSection: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-xs text-slate-600 leading-relaxed">
-            <h3 className="font-bold text-slate-900 mb-1">Inter-District Transport Terminals</h3>
+          <div className="bg-[#efebe0]/60 border border-[#d8d1c2] rounded-xl p-5 text-xs text-slate-700 leading-relaxed">
+            <h3 className="font-bold text-[#143f2c] mb-1">Dispatch &amp; Freight Support</h3>
             <p>
-              Cartons for Pokhara, Butwal, and Western Nepal depart daily via Sundar Yatayat from Kalanki cargo terminal. Eastern sector dispatches route through Koteshwor / Balkumari transport counters.
+              Bulk wholesale cartons are packed and dispatched upon Admin verification. Tracking references are shared inside your Store Portal once dispatched.
             </p>
           </div>
         </div>

@@ -15,10 +15,10 @@ export const OfflineStatusBanner: React.FC = () => {
 
   return (
     <>
-      <div className="bg-slate-900 border-b border-slate-800 text-xs py-1.5 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-slate-300">
+      <div className="bg-slate-900 border-b border-slate-800 text-[11px] sm:text-xs py-1.5 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-slate-300">
         {/* Left: Offline-first IndexedDB status */}
-        <div className="flex items-center gap-2">
-          <span className="flex items-center gap-1.5 font-semibold">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="flex items-center gap-1.5 font-semibold shrink-0">
             {isOnline ? (
               <span className="flex items-center gap-1 text-emerald-400">
                 <Wifi className="w-3.5 h-3.5" />
@@ -27,16 +27,17 @@ export const OfflineStatusBanner: React.FC = () => {
             ) : (
               <span className="flex items-center gap-1 text-amber-400 bg-amber-950/70 border border-amber-500/40 px-2 py-0.5 rounded">
                 <WifiOff className="w-3.5 h-3.5" />
-                <span className="font-bold">Offline Mode Active</span>
+                <span className="font-bold">Offline</span>
               </span>
             )}
           </span>
 
           <span aria-hidden="true" className="text-slate-700">·</span>
 
-          <span className="flex items-center gap-1 text-slate-400">
-            <HardDrive className="w-3.5 h-3.5 text-sky-400" />
-            <span>Local IndexedDB Database (100% Offline Capable)</span>
+          <span className="flex items-center gap-1 text-slate-400 truncate">
+            <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="sm:hidden truncate">Offline-Ready DB</span>
+            <span className="hidden sm:inline">Local IndexedDB Database (100% Offline Capable)</span>
           </span>
         </div>
 
@@ -72,7 +73,7 @@ export const OfflineStatusBanner: React.FC = () => {
 
       {/* iOS Safari Installation Guide Modal */}
       {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <div className="bg-slate-900 border border-slate-700 text-white rounded-xl max-w-sm w-full p-5 space-y-4">
             <h3 className="text-sm font-bold text-amber-400">Install on iPhone / iPad</h3>
             <ol className="text-xs text-slate-300 space-y-2 list-decimal list-inside leading-relaxed">

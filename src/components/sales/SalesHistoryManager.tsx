@@ -485,10 +485,20 @@ export const SalesHistoryManager: React.FC = () => {
               {/* Business & Customer Header */}
               <div className="flex flex-col sm:flex-row justify-between border-b border-slate-200 pb-4 gap-4">
                 <div>
-                  <h4 className="font-bold text-slate-900 text-base">{settings.businessName}</h4>
+                  {settings.companyLogoUrl && (
+                    <img
+                      src={settings.companyLogoUrl}
+                      alt={settings.businessName}
+                      className="h-10 w-auto max-w-[160px] object-contain mb-1.5"
+                    />
+                  )}
+                  <h4 className="font-bold text-[#143f2c] text-base">{settings.businessName}</h4>
+                  <p className="text-[#c6a87b] text-[10px] font-semibold tracking-wide">
+                    {settings.slogan || 'Style. Quality. Elegance.'}
+                  </p>
                   <p className="text-slate-500 text-[11px]">{settings.tradingName}</p>
                   <p className="text-slate-500 text-[11px]">{settings.address}</p>
-                  <p className="text-slate-500 text-[11px]">PAN/VAT: {settings.panVatNumber}</p>
+                  <p className="text-slate-500 text-[11px]">GSTIN / Tax ID: {settings.panVatNumber}</p>
                   {selectedSale.billingCounterId && (
                     <p className="text-slate-400 text-[10px] font-mono mt-1">
                       Counter: {selectedSale.billingCounterId} · Staff: {selectedSale.staffName || 'Admin Desk'}

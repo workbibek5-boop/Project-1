@@ -5,7 +5,7 @@
 
 import React, { useState, useRef, useEffect, useId, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
-import { ClothingProduct, ProductVariant, SaleLineItem, CashSale, CentralOrder, CustomerCategory } from '../../db/indexedDb';
+import { clothingDb, ClothingProduct, ProductVariant, SaleLineItem, CashSale, CentralOrder, CustomerCategory } from '../../db/indexedDb';
 import { safeStorage } from '../../utils/safeStorage';
 import { useDebounce } from '../../hooks/useDebounce';
 import {
@@ -90,9 +90,11 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
   const [activeReceiptSale, setActiveReceiptSale] = useState<CashSale | null>(null);
   const [receiptFormat, setReceiptFormat] = useState<'thermal' | 'a4'>('thermal');
 
-  // Refund / Reversal Modal State
+  // Refund / Reversal & Cancel Confirmation State
   const [refundTargetSale, setRefundTargetSale] = useState<CashSale | null>(null);
   const [refundReason, setRefundReason] = useState<string>('Customer returned goods in original packaging');
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [confirmCancelBillOpen, setConfirmCancelBillOpen] = useState<boolean>(false);
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
@@ -137,8 +139,18 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
       ? cashReceived >= grandTotal && grandTotal > 0
       : grandTotal > 0 && partialAmount >= 0;
 
-  // Next invoice number preview
-  const nextInvoiceNumber = `${settings.invoicePrefix}${String(sales.length + 1001).padStart(5, '0')}`;
+  // Collision-safe next invoice preview based on max numeric tail
+  const nextInvoiceNumber = useMemo(() => {
+    let maxSeq = 1000;
+    for (const s of sales) {
+      const m = String(s.invoiceNumber || '').match(/(\d+)$/);
+      if (m) {
+        const val = parseInt(m[1], 10);
+        if (!Number.isNaN(val) && val > maxSeq) maxSeq = val;
+      }
+    }
+    return `${settings.invoicePrefix}${String(maxSeq + 1).padStart(5, '0')}`;
+  }, [sales, settings.invoicePrefix]);
 
   // Debounced search query to prevent lag on fast typing
   const debouncedSearch = useDebounce(searchQuery, 160);
@@ -491,17 +503,20 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
 
   const handleCancelBill = () => {
     if (billItems.length === 0) return;
-    if (confirm('Cancel this bill and discard all current items?')) {
-      setBillItems([]);
-      setCustomerName('');
-      setCustomerPhone('');
-      setCustomerSerial(undefined);
-      setCustomerCategory(undefined);
-      setCashReceivedInput('');
-      setPartialAmountInput('');
-      setBillNotes('');
-      setLinkedOrder(null);
-    }
+    setConfirmCancelBillOpen(true);
+  };
+
+  const executeCancelBill = () => {
+    setBillItems([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerSerial(undefined);
+    setCustomerCategory(undefined);
+    setCashReceivedInput('');
+    setPartialAmountInput('');
+    setBillNotes('');
+    setLinkedOrder(null);
+    setConfirmCancelBillOpen(false);
   };
 
   const handleCompleteCashSale = async () => {
@@ -527,8 +542,14 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
     const balanceDue = Math.max(0, grandTotal - amountPaid);
     const paymentStatus = balanceDue === 0 ? ('paid' as const) : amountPaid === 0 ? ('unpaid' as const) : ('partial' as const);
 
+    const atomicInvoiceNumber = await clothingDb.generateSequentialDocumentNumber(
+      'sales_invoices',
+      settings.invoicePrefix,
+      sales.map((s) => s.invoiceNumber)
+    );
+
     const salePayload = {
-      invoiceNumber: nextInvoiceNumber,
+      invoiceNumber: atomicInvoiceNumber,
       items: billItems,
       subtotal,
       discountTotal: billItems.reduce((sum, item) => sum + item.discount * item.quantity, 0),
@@ -578,11 +599,12 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
 
   const handleConfirmRefund = async () => {
     if (!refundTargetSale) return;
+    setRefundError(null);
     const res = await reverseSale(refundTargetSale.id, refundReason);
     if (res.success) {
       setRefundTargetSale(null);
     } else {
-      alert(`Refund failed: ${res.error}`);
+      setRefundError(`Refund failed: ${res.error || 'Unknown error'}`);
     }
   };
 
@@ -665,7 +687,7 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
                 <div className="flex gap-2.5 items-start">
                   <div className="w-12 h-12 rounded-lg bg-slate-100 overflow-hidden shrink-0 border border-slate-200 shadow-2xs">
                     <img
-                      src={prod.imageUrl || 'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=120&q=80'}
+                      src={prod.imageUrl || '/images/catalogue/mens_blazer_shirt.jpg'}
                       alt={prod.name}
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
@@ -842,15 +864,34 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
               </button>
 
               {billItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCancelBill}
-                  className="flex items-center gap-1 px-2 py-1.5 text-[11px] text-rose-600 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer border border-transparent hover:border-rose-200"
-                  title="Cancel and discard current bill"
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
-                </button>
+                confirmCancelBillOpen ? (
+                  <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2 py-1 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={executeCancelBill}
+                      className="px-2 py-0.5 bg-rose-600 text-white font-bold rounded text-[10px] cursor-pointer"
+                    >
+                      Discard Bill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancelBillOpen(false)}
+                      className="px-1.5 py-0.5 text-slate-600 font-semibold text-[10px] cursor-pointer"
+                    >
+                      Keep
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCancelBill}
+                    className="flex items-center gap-1 px-2 py-1.5 text-[11px] text-rose-600 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer border border-transparent hover:border-rose-200"
+                    title="Cancel and discard current bill"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Cancel</span>
+                  </button>
+                )
               )}
             </div>
           </div>
@@ -1349,13 +1390,25 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
             >
               {/* Header */}
               <div className="text-center pb-3 border-b border-dashed border-slate-300 space-y-0.5">
-                <h2 className="font-bold text-base font-sans tracking-tight">{settings.businessName}</h2>
+                {settings.companyLogoUrl && (
+                  <img
+                    src={settings.companyLogoUrl}
+                    alt={settings.businessName}
+                    className="h-10 w-auto max-w-[160px] object-contain mx-auto mb-1"
+                  />
+                )}
+                <h2 className="font-bold text-base font-sans tracking-tight text-[#143f2c]">
+                  {settings.businessName}
+                </h2>
+                <div className="text-[10px] text-slate-600 font-sans italic">
+                  {settings.slogan || 'Style. Quality. Elegance.'}
+                </div>
                 <div className="text-[11px] text-slate-600 font-sans">{settings.tradingName}</div>
                 <div className="text-[10px] text-slate-500 font-sans">{settings.address}</div>
                 <div className="text-[10px] text-slate-500">Tel: {settings.phone}</div>
-                <div className="text-[10px] text-slate-700 font-bold">PAN / VAT: {settings.panVatNumber}</div>
+                <div className="text-[10px] text-slate-700 font-bold">GSTIN / Tax ID: {settings.panVatNumber}</div>
                 <div className="text-[11px] font-bold mt-1 uppercase tracking-wider text-slate-900">
-                  CASH SALE RECEIPT / नगद बिल
+                  TAX INVOICE / CASH SALE RECEIPT
                 </div>
               </div>
 
@@ -1504,9 +1557,18 @@ export const CashBillingPos: React.FC<CashBillingPosProps> = ({ initialOrderToBi
               />
             </div>
 
+            {refundError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 font-semibold">
+                {refundError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
-                onClick={() => setRefundTargetSale(null)}
+                onClick={() => {
+                  setRefundTargetSale(null);
+                  setRefundError(null);
+                }}
                 className="px-3 py-1.5 border border-slate-300 rounded text-xs text-slate-700 hover:bg-slate-50"
               >
                 Cancel

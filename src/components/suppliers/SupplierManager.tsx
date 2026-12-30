@@ -93,7 +93,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({ onStartPurchas
       contactPerson: '',
       phone: '',
       email: '',
-      city: 'Kathmandu',
+      city: 'Surat',
       address: '',
       category: 'Fabric & Mill Direct',
       notes: '',
@@ -138,7 +138,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({ onStartPurchas
       contactPerson: formData.contactPerson.trim() || formData.name.trim(),
       phone: formData.phone.trim(),
       email: formData.email.trim() || undefined,
-      city: formData.city.trim() || 'Kathmandu',
+      city: formData.city.trim() || 'Surat',
       address: formData.address.trim(),
       category: formData.category,
       notes: formData.notes.trim() || undefined,
@@ -155,11 +155,10 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({ onStartPurchas
     }
   };
 
-  const handleDelete = async (s: WholesaleSupplier) => {
-    if (!confirm(`Delete supplier profile "${s.name}"? Previous recorded purchases will not be affected.`)) {
-      return;
-    }
-    await deleteSupplier(s.id);
+  const [pendingDeleteSupplier, setPendingDeleteSupplier] = useState<WholesaleSupplier | null>(null);
+
+  const handleDelete = (s: WholesaleSupplier) => {
+    setPendingDeleteSupplier(s);
   };
 
   return (
@@ -402,7 +401,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({ onStartPurchas
                   <label className="block font-semibold text-slate-700 mb-1">City / Region</label>
                   <input
                     type="text"
-                    placeholder="e.g. Biratnagar, Kathmandu, Surat"
+                    placeholder="e.g. Surat, Mumbai, Tirupur, Ahmedabad"
                     value={formData.city}
                     onChange={(e) => setFormData({ ...formData, city: e.target.value })}
                     className="w-full p-2 border border-slate-300 rounded-lg text-slate-900 text-xs focus:ring-1 focus:ring-slate-900 focus:outline-none"
@@ -449,6 +448,40 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({ onStartPurchas
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteSupplier && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+              <span>Delete Supplier &ldquo;{pendingDeleteSupplier.name}&rdquo;?</span>
+            </div>
+            <p className="text-slate-600">
+              Previous recorded purchases will not be affected. Only the directory profile will be removed.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteSupplier(null)}
+                className="px-3.5 py-2 border border-slate-300 text-slate-700 rounded-lg font-semibold hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = pendingDeleteSupplier.id;
+                  setPendingDeleteSupplier(null);
+                  await deleteSupplier(id);
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+              >
+                Delete Supplier
+              </button>
+            </div>
           </div>
         </div>
       )}

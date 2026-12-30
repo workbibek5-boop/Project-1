@@ -14,11 +14,11 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg'],
         manifest: {
           id: '/',
-          name: 'Wholesale Business Management System',
-          short_name: 'WholesalePOS',
-          description: 'Offline-first clothing wholesale management system with cash-only billing, variant stock tracking, and thermal receipts.',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          name: 'ELEVA TEXTILE PVT LTD',
+          short_name: 'ELEVA TEXTILE',
+          description: 'Style. Quality. Elegance. Wholesale textile and apparel distribution management platform.',
+          theme_color: '#143f2c',
+          background_color: '#143f2c',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -32,9 +32,50 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/AccountingWorkspace-*.js',
+            '**/CustomerManager-*.js',
+            '**/CommissionEngineWorkspace-*.js',
+            '**/SettingsWorkspace-*.js',
+            '**/MatrixManagementWorkspace-*.js',
+            '**/InteractiveMatrixTreeCanvas-*.js',
+            '**/CustomerSerialLedger-*.js',
+            '**/CashBillingPos-*.js',
+            '**/PurchasesAndStockManager-*.js',
+            '**/ExecutiveDashboard-*.js',
+            '**/ProductCatalogManager-*.js',
+            '**/OfflineTestSuite-*.js',
+            '**/PresentationPortalWorkspace-*.js',
+            '**/CbfOrderManager-*.js',
+            '**/OfflineReportsDashboard-*.js',
+            '**/SalesHistoryManager-*.js',
+            '**/InventoryStockMatrix-*.js',
+            '**/FashionCollectionShowcase-*.js',
+            '**/SerialUserManager-*.js',
+            '**/AdminPortalWorkspace-*.js',
+            '**/BillingWorkstationsManager-*.js',
+            '**/SupplierManager-*.js',
+            '**/ExpenseManager-*.js',
+            '**/CategoryManager-*.js',
+          ],
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.js$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'lazy-app-chunks-cache',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -66,22 +107,58 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
     ],
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+      ],
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+    preview: {
+      host: '0.0.0.0',
+      port: Number(process.env.PORT) || 3000,
+      allowedHosts: true as const,
     },
   };
 });

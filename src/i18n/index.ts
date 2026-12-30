@@ -197,3 +197,12 @@ export function formatNpr(amount: number): string {
 export function formatNprNepali(amount: number): string {
   return `रू ${amount.toLocaleString('en-IN')}`;
 }
+
+export function formatInr(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const hasDecimals = Math.abs(safe - Math.round(safe)) > 0.004;
+  return `₹${safe.toLocaleString('en-IN', {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}

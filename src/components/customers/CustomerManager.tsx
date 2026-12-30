@@ -9,7 +9,6 @@ import { WholesaleCustomer, CustomerCategory, CashSale, CentralOrder } from '../
 import { formatNpr } from '../../i18n';
 import { useDebounce } from '../../hooks/useDebounce';
 import { Pagination } from '../common/Pagination';
-import { CustomerSerialLedger } from '../pos/CustomerSerialLedger';
 import {
   Users,
   Plus,
@@ -38,6 +37,10 @@ import {
   Truck,
   ArrowRight,
   UserCheck,
+  Archive,
+  ArchiveRestore,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
 
 interface CustomerManagerProps {
@@ -55,9 +58,20 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
     deleteCustomer,
     createCustomerWithSerial,
     setCustomerAccessStatus,
+    approveCustomer,
+    rejectCustomer,
+    suspendCustomer,
+    reactivateCustomer,
+    archiveCustomer,
+    unarchiveCustomer,
     saveCentralOrder,
     atomicBillCentralOrder,
     recordBillPayment,
+    adminApproveCentralOrder,
+    adminDispatchCentralOrder,
+    approveCustomerReactivation,
+    deactivateCustomer,
+    recalculateCustomerCRank,
   } = useClothingWholesale();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -86,14 +100,26 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
   const [isSavingPayment, setIsSavingPayment] = useState(false);
   const [paymentSuccessNotice, setPaymentSuccessNotice] = useState<string | null>(null);
 
-  // Unified Management Center Tabs: 'accounts' | 'approvals' | 'orders' | 'ledger'
-  const [activeManagementTab, setActiveManagementTab] = useState<'accounts' | 'approvals' | 'orders' | 'ledger'>('accounts');
+  // Order Review inline controls & Customer lifecycle confirmation state
+  const [orderRejectMode, setOrderRejectMode] = useState(false);
+  const [orderRejectReason, setOrderRejectReason] = useState('');
+  const [orderDispatchMode, setOrderDispatchMode] = useState(false);
+  const [dispatchTransporter, setDispatchTransporter] = useState('Sundar Yatayat Cargo');
+  const [dispatchTracking, setDispatchTracking] = useState('');
+  const [orderReviewError, setOrderReviewError] = useState<string | null>(null);
+  const [isUpdatingCustomerStatus, setIsUpdatingCustomerStatus] = useState<string | null>(null);
+  const [customerActionNotice, setCustomerActionNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [archiveConfirmTarget, setArchiveConfirmTarget] = useState<WholesaleCustomer | null>(null);
   const [approvingTier, setApprovingTier] = useState<Record<string, CustomerCategory>>({});
-  const [orderStatusFilter, setOrderStatusFilter] = useState<'ALL' | string>('ALL');
 
   // Filters
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'ALL' | CustomerCategory>('ALL');
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState<'ALL' | 'active' | 'inactive'>('ALL');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<
+    'ALL' | 'active' | 'inactive' | 'deactivated' | 'suspended' | 'reactivation_pending' | 'reactivation_approved' | 'pending' | 'rejected' | 'archived'
+  >('ALL');
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -252,46 +278,208 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
     return stats;
   }, [customers, customerFinancialMap]);
 
-  // Pending Customer Approvals Queue
-  const pendingApprovals = useMemo(() => {
-    return customers.filter(
-      (c) => c.approvalStatus === 'pending' || (c.status === 'inactive' && c.approvalStatus !== 'rejected')
-    );
-  }, [customers]);
+  const showCustomerNotice = (type: 'success' | 'error', message: string) => {
+    setCustomerActionNotice({ type, message });
+    setTimeout(() => setCustomerActionNotice(null), 4000);
+  };
 
-  // Pending Orders Count
-  const pendingOrdersCount = useMemo(() => {
-    return centralOrders.filter((o) => o.status === 'Pending Approval' || o.status === 'Submitted').length;
-  }, [centralOrders]);
+  // Keep profile modal synchronized with live IndexedDB updates
+  const liveProfileCustomer = useMemo(() => {
+    if (!profileCustomer) return null;
+    return customers.find((c) => c.id === profileCustomer.id) || profileCustomer;
+  }, [profileCustomer, customers]);
 
-  // Filtered Central Orders List for Orders Tab
-  const filteredOrdersList = useMemo(() => {
-    return centralOrders
-      .filter((o) => {
-        if (orderStatusFilter !== 'ALL' && o.status !== orderStatusFilter) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
-  }, [centralOrders, orderStatusFilter]);
-
-  // Handle Approving a Registered Customer
+  // Handle Approving a Registered or Previously Rejected Customer
   const handleApproveCustomer = async (c: WholesaleCustomer) => {
-    const targetCategory = approvingTier[c.id] || c.category || 'C';
-    await saveCustomer({
-      ...c,
-      category: targetCategory,
-      status: 'active',
-      approvalStatus: 'approved',
-      updatedAt: new Date().toISOString(),
-    });
-    await setCustomerAccessStatus(c.id, 'active', 'approved');
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const targetCategory = approvingTier[c.id] || c.category || 'C';
+      const res = await approveCustomer(c.id, targetCategory);
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({
+            ...profileCustomer,
+            category: targetCategory,
+            status: 'active',
+            approvalStatus: 'approved',
+          });
+        }
+        showCustomerNotice('success', `Customer "${c.name}" (${c.serialNumber || '—'}) approved as Active.`);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to approve customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
   };
 
   // Handle Rejecting Customer Registration
   const handleRejectCustomer = async (c: WholesaleCustomer) => {
-    await setCustomerAccessStatus(c.id, 'inactive', 'rejected');
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const res = await rejectCustomer(c.id, 'Rejected by administration');
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({
+            ...profileCustomer,
+            status: 'inactive',
+            approvalStatus: 'rejected',
+          });
+        }
+        showCustomerNotice('success', `Customer "${c.name}" marked as Rejected.`);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to reject customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  // Handle Suspending (On Hold) Customer
+  const handleSuspendCustomer = async (c: WholesaleCustomer) => {
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const res = await suspendCustomer(c.id);
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({ ...profileCustomer, status: 'suspended' });
+        }
+        showCustomerNotice('success', `Customer "${c.name}" suspended (On Hold). Login and checkout blocked.`);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to suspend customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  // Handle Reactivating Suspended Customer
+  const handleReactivateCustomer = async (c: WholesaleCustomer) => {
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const res = await reactivateCustomer(c.id);
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({
+            ...profileCustomer,
+            status: 'active',
+            approvalStatus: 'approved',
+          });
+        }
+        showCustomerNotice('success', `Customer "${c.name}" reactivated as Approved.`);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to reactivate customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  // Handle Soft-Archiving Customer (with in-app confirmation modal)
+  const handleConfirmArchiveCustomer = async () => {
+    if (!archiveConfirmTarget || isUpdatingCustomerStatus) return;
+    const target = archiveConfirmTarget;
+    setIsUpdatingCustomerStatus(target.id);
+    try {
+      const res = await archiveCustomer(target.id);
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === target.id) {
+          setProfileCustomer({ ...profileCustomer, isArchived: true, status: 'inactive' });
+        }
+        showCustomerNotice('success', `Customer "${target.name}" soft-archived safely. Records preserved.`);
+        setArchiveConfirmTarget(null);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to archive customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  // Handle Restoring Soft-Archived Customer
+  const handleUnarchiveCustomer = async (c: WholesaleCustomer) => {
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const res = await unarchiveCustomer(c.id);
+      if (res.success) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({
+            ...profileCustomer,
+            isArchived: false,
+            status: 'active',
+            approvalStatus: c.approvalStatus === 'rejected' ? 'rejected' : 'approved',
+          });
+        }
+        showCustomerNotice('success', `Customer "${c.name}" restored from archive.`);
+      } else {
+        showCustomerNotice('error', res.error || 'Failed to restore customer.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  const handleLifecycleChange = async (
+    c: WholesaleCustomer,
+    targetStatus: 'active' | 'inactive' | 'deactivated' | 'suspended' | 'reactivation_pending' | 'reactivation_approved' | 'rejected',
+    reason?: string
+  ) => {
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      let ok = true;
+      let errMsg: string | undefined;
+      if (targetStatus === 'reactivation_approved') {
+        const res = await approveCustomerReactivation(c.id, 'Main Admin');
+        ok = res.success;
+        errMsg = res.error;
+      } else if (targetStatus === 'deactivated') {
+        const res = await deactivateCustomer(c.id, reason);
+        ok = res.success;
+        errMsg = res.error;
+      } else {
+        await setCustomerAccessStatus(c.id, targetStatus);
+      }
+
+      if (ok) {
+        if (profileCustomer && profileCustomer.id === c.id) {
+          setProfileCustomer({
+            ...profileCustomer,
+            status: targetStatus === 'reactivation_approved' ? 'active' : targetStatus,
+          });
+        }
+        showCustomerNotice('success', `Member ${c.name} (${c.serialNumber || '—'}) updated to "${targetStatus}".`);
+      } else {
+        showCustomerNotice('error', errMsg || 'Failed to update lifecycle status.');
+      }
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
+  };
+
+  const handleEvaluateCRank = async (c: WholesaleCustomer) => {
+    if (isUpdatingCustomerStatus) return;
+    setIsUpdatingCustomerStatus(c.id);
+    try {
+      const res = await recalculateCustomerCRank(c.id);
+      if (profileCustomer && profileCustomer.id === c.id) {
+        setProfileCustomer({
+          ...profileCustomer,
+          cRankAchieved: res.achieved,
+        });
+      }
+      showCustomerNotice(
+        res.achieved ? 'success' : 'error',
+        `C Rank Check (${c.name}): ${res.explanation}`
+      );
+    } finally {
+      setIsUpdatingCustomerStatus(null);
+    }
   };
 
   // Filtered customer records
@@ -301,9 +489,32 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
       if (selectedCategoryFilter !== 'ALL' && c.category !== selectedCategoryFilter) {
         return false;
       }
-      // Status filter
-      if (selectedStatusFilter !== 'ALL' && (c.status || 'active') !== selectedStatusFilter) {
-        return false;
+      // Status filter (supports all 7 lifecycle states + archived)
+      if (selectedStatusFilter !== 'ALL') {
+        if (selectedStatusFilter === 'archived') {
+          if (!c.isArchived) return false;
+        } else if (c.isArchived) {
+          return false;
+        } else if (selectedStatusFilter === 'pending') {
+          if (c.approvalStatus !== 'pending') return false;
+        } else if (selectedStatusFilter === 'rejected') {
+          if (c.approvalStatus !== 'rejected' && c.status !== 'rejected') return false;
+        } else if (selectedStatusFilter === 'deactivated') {
+          if (c.status !== 'deactivated') return false;
+        } else if (selectedStatusFilter === 'inactive') {
+          if (c.status !== 'inactive') return false;
+        } else if (selectedStatusFilter === 'reactivation_pending') {
+          if (c.status !== 'reactivation_pending') return false;
+        } else if (selectedStatusFilter === 'reactivation_approved') {
+          if (c.status !== 'reactivation_approved') return false;
+        } else if (selectedStatusFilter === 'suspended') {
+          if (c.status !== 'suspended') return false;
+        } else if (selectedStatusFilter === 'active') {
+          if (c.status !== 'active' || c.approvalStatus === 'rejected') return false;
+        }
+      } else {
+        // Under 'ALL', hide archived accounts by default so they remain soft-archived
+        if (c.isArchived) return false;
       }
       // Search query
       if (debouncedSearch.trim()) {
@@ -375,12 +586,14 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
     setTimeout(() => setCopiedSerial(false), 2000);
   };
 
-  // Toggle active/inactive status
+  // Toggle active/suspended access status
   const handleToggleStatus = async (customer: WholesaleCustomer) => {
-    const nextStatus = customer.status === 'inactive' ? 'active' : 'inactive';
-    await setCustomerAccessStatus(customer.id, nextStatus);
-    if (profileCustomer && profileCustomer.id === customer.id) {
-      setProfileCustomer({ ...profileCustomer, status: nextStatus });
+    if (customer.isArchived) {
+      await handleUnarchiveCustomer(customer);
+    } else if (customer.status === 'suspended' || customer.status === 'inactive') {
+      await handleReactivateCustomer(customer);
+    } else {
+      await handleSuspendCustomer(customer);
     }
   };
 
@@ -520,11 +733,18 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
     setEditableApprovedQtys(qMap);
     setEditableUnitPrices(pMap);
     setOrderReviewActionNotice(null);
+    setOrderReviewError(null);
+    setOrderRejectMode(false);
+    setOrderRejectReason('');
+    setOrderDispatchMode(false);
+    setDispatchTransporter('Sundar Yatayat Cargo');
+    setDispatchTracking(`BLT-${Date.now().toString().slice(-6)}`);
   };
 
-  // Order Actions
+  // Order Actions (routed through sequential approval & Main Admin dispatch)
   const handleApproveOrder = async () => {
     if (!selectedOrderForReview) return;
+    setOrderReviewError(null);
     const updatedItems = selectedOrderForReview.items.map((it) => {
       const approvedQty = editableApprovedQtys[it.id] !== undefined ? editableApprovedQtys[it.id] : (it.approvedQuantity || it.requestedQuantity);
       const price = editableUnitPrices[it.id] !== undefined ? editableUnitPrices[it.id] : it.unitPrice;
@@ -536,42 +756,26 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
       };
     });
 
-    const subtotal = updatedItems.reduce((acc, it) => acc + it.lineTotal, 0);
-    const gstRate = selectedOrderForReview.gstPercent || 13;
-    const gstAmount = Math.round((subtotal * gstRate) / 100);
-    const grandTotal = subtotal + gstAmount;
-
-    const updatedOrder: CentralOrder = {
-      ...selectedOrderForReview,
-      status: 'Approved',
+    const res = await adminApproveCentralOrder({
+      orderId: selectedOrderForReview.id,
       items: updatedItems,
-      subtotal,
-      gstPercent: gstRate,
-      gstAmount,
-      grandTotal,
-      approvedByStaff: 'Admin Desk',
-      approvedDate: new Date().toISOString(),
-      auditTrail: [
-        ...(selectedOrderForReview.auditTrail || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'Order Approved',
-          performedBy: 'Admin Desk',
-          details: `Approved order #${selectedOrderForReview.orderNumber}. Verified items and quantities.`,
-        },
-      ],
-    };
-
-    await saveCentralOrder(updatedOrder);
-    setSelectedOrderForReview(updatedOrder);
-    setOrderReviewActionNotice(`Order #${updatedOrder.orderNumber} successfully approved! Ready for billing.`);
+      actor: 'Main Admin',
+      assignOfficialOrderNumber: true,
+    });
+    if (!res.success || !res.order) {
+      setOrderReviewError(res.error || 'Could not approve order.');
+      return;
+    }
+    setSelectedOrderForReview(res.order);
+    setOrderReviewActionNotice(`Order #${res.order.orderNumber} approved & entitlement reserved!`);
     setTimeout(() => setOrderReviewActionNotice(null), 3500);
   };
 
   const handleFinalizeAndGenerateBill = async () => {
     if (!selectedOrderForReview) return;
+    setOrderReviewError(null);
     if (selectedOrderForReview.status !== 'Approved') {
-      alert(`Cannot bill Order #${selectedOrderForReview.orderNumber}. Only orders with "Approved" status can be billed.`);
+      setOrderReviewError(`Cannot bill Order #${selectedOrderForReview.orderNumber}. Only "Approved" orders can be billed.`);
       return;
     }
 
@@ -590,13 +794,14 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
       setOrderReviewActionNotice(`Invoice #${res.invoiceNumber} generated! Stock deducted atomically via POS-MAIN-01.`);
       setTimeout(() => setOrderReviewActionNotice(null), 4000);
     } else {
-      alert(`Billing failed: ${res.error}`);
+      setOrderReviewError(`Billing failed: ${res.error}`);
     }
   };
 
-  const handleRejectOrder = async () => {
+  const handleConfirmRejectOrder = async () => {
     if (!selectedOrderForReview) return;
-    const reason = prompt('Please enter rejection reason:') || 'Order rejected by administration';
+    setOrderReviewError(null);
+    const reason = orderRejectReason.trim() || 'Order rejected by administration';
     const updatedOrder: CentralOrder = {
       ...selectedOrderForReview,
       status: 'Rejected',
@@ -613,35 +818,34 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
     };
     await saveCentralOrder(updatedOrder);
     setSelectedOrderForReview(updatedOrder);
+    setOrderRejectMode(false);
+    setOrderRejectReason('');
     setOrderReviewActionNotice(`Order #${updatedOrder.orderNumber} marked as Rejected.`);
     setTimeout(() => setOrderReviewActionNotice(null), 3500);
   };
 
-  const handleMarkDispatched = async () => {
+  const handleConfirmDispatchOrder = async () => {
     if (!selectedOrderForReview) return;
-    const transporter = prompt('Cargo / Transporter name:', 'Sundar Yatayat Cargo') || 'Wholesale Cargo Logistics';
-    const trackingNo = prompt('Cargo Bilty / Tracking Number:', `BLT-${Date.now().toString().slice(-6)}`) || 'BLT-PENDING';
+    setOrderReviewError(null);
+    const transporter = dispatchTransporter.trim() || 'Wholesale Cargo Logistics';
+    const trackingNo = dispatchTracking.trim() || `BLT-${Date.now().toString().slice(-6)}`;
 
-    const updatedOrder: CentralOrder = {
-      ...selectedOrderForReview,
-      status: 'Dispatched',
+    const res = await adminDispatchCentralOrder({
+      orderId: selectedOrderForReview.id,
+      roleLock: 'main_admin',
+      staffName: 'Main Admin',
+      counterId: 'POS-MAIN-01',
       transporterName: transporter,
       trackingNumber: trackingNo,
-      dispatchedDate: new Date().toISOString(),
-      auditTrail: [
-        ...(selectedOrderForReview.auditTrail || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'Dispatched',
-          performedBy: 'Dispatch Manager',
-          details: `Dispatched via ${transporter} under Bilty #${trackingNo}.`,
-        },
-      ],
-    };
-    await saveCentralOrder(updatedOrder);
-    setSelectedOrderForReview(updatedOrder);
-    setOrderReviewActionNotice(`Order #${updatedOrder.orderNumber} marked as Dispatched!`);
-    setTimeout(() => setOrderReviewActionNotice(null), 3500);
+    });
+    if (!res.success || !res.order) {
+      setOrderReviewError(res.error || 'Dispatch failed.');
+      return;
+    }
+    setSelectedOrderForReview(res.order);
+    setOrderDispatchMode(false);
+    setOrderReviewActionNotice(`Order #${res.order.orderNumber} Dispatched by Main Admin! 10s Digital Bill sent.`);
+    setTimeout(() => setOrderReviewActionNotice(null), 4000);
   };
 
   // Payment Recording for Invoice
@@ -705,17 +909,17 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
   return (
     <div className="space-y-6">
       {/* Top Banner and Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#d8d1c2] pb-5">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#143f2c] uppercase tracking-wider">
             <span>Customer Accounts & Serial Access</span>
             <span aria-hidden="true">·</span>
             <span>Independent C / B / F Counters</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#143f2c] mt-1">
             Wholesale Customer Directory
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-600 mt-0.5">
             Permanent buyer records, isolated category sequential serial numbers, and order histories.
           </p>
         </div>
@@ -726,24 +930,52 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
             setRegError(null);
             setIsRegisterModalOpen(true);
           }}
-          className="py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
+          className="min-h-[44px] py-2.5 px-4 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
         >
-          <Plus className="w-4 h-4 text-amber-400" />
+          <Plus className="w-4 h-4 text-[#efebe0]" />
           <span>Add Customer & Generate Serial</span>
         </button>
       </div>
 
+      {/* Inline Customer Status Feedback Banner */}
+      {customerActionNotice && (
+        <div
+          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+            customerActionNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {customerActionNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{customerActionNotice.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCustomerActionNotice(null)}
+            className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Dedicated Dual Search: Customer Serial Number & Order Number */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-4 sm:p-5 rounded-2xl text-white shadow-md border border-slate-700/60">
+      <div className="bg-gradient-to-r from-[#143f2c] to-[#c6a87b] p-4 sm:p-5 rounded-2xl text-white shadow-md border border-[#143f2c]">
         <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
           {/* 1. Customer Serial Number Lookup */}
           <div className="flex-1 space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+              <label className="text-[11px] font-bold text-[#efebe0] uppercase tracking-wider flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5" />
                 <span>Customer Serial Number Search</span>
               </label>
-              <span className="text-[10px] text-slate-400">e.g. C-0001, B-0002, F-0005</span>
+              <span className="text-[10px] text-[#efebe0]/80">e.g. C-0001, B-0002, F-0005</span>
             </div>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -753,33 +985,33 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                   onChange={(e) => setSerialSearchInput(e.target.value.toUpperCase())}
                   onKeyDown={(e) => e.key === 'Enter' && handleLookupSerial()}
                   placeholder="Enter Serial Code (e.g. C-0001)..."
-                  className="w-full bg-slate-800/90 border border-slate-700 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  className="w-full min-h-[42px] bg-[#143f2c] border border-white/20 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-white/60"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleLookupSerial}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm"
+                className="min-h-[42px] px-4 py-2 bg-[#efebe0] hover:bg-white text-[#143f2c] font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm"
               >
                 <Search className="w-3.5 h-3.5" />
                 <span>Open Profile</span>
               </button>
             </div>
-            <p className="text-[10px] text-slate-400">
-              Opens full customer profile, all order requests, category records, invoices, payments, and complete history.
+            <p className="text-[10px] text-[#efebe0]/80">
+              Opens full customer profile, order requests, category records, invoices, payments, and history.
             </p>
           </div>
 
-          <div className="hidden md:block w-px bg-slate-700/80 self-stretch my-1" />
+          <div className="hidden md:block w-px bg-white/20 self-stretch my-1" />
 
           {/* 2. Order Number Lookup */}
           <div className="flex-1 space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
+              <label className="text-[11px] font-bold text-[#efebe0] uppercase tracking-wider flex items-center gap-1.5">
                 <ShoppingBag className="w-3.5 h-3.5" />
                 <span>Order Number Search</span>
               </label>
-              <span className="text-[10px] text-slate-400">e.g. ORD-2026-00001</span>
+              <span className="text-[10px] text-[#efebe0]/80">e.g. ORD-2026-00001</span>
             </div>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -789,20 +1021,20 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                   onChange={(e) => setOrderSearchInput(e.target.value.toUpperCase())}
                   onKeyDown={(e) => e.key === 'Enter' && handleLookupOrder()}
                   placeholder="Enter Order # (e.g. ORD-2026-00001)..."
-                  className="w-full bg-slate-800/90 border border-slate-700 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  className="w-full min-h-[42px] bg-[#143f2c] border border-white/20 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-white/60"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleLookupOrder}
-                className="px-4 py-2 bg-blue-500 hover:bg-blue-400 text-white font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm"
+                className="min-h-[42px] px-4 py-2 bg-[#efebe0] hover:bg-white text-[#143f2c] font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm"
               >
                 <Search className="w-3.5 h-3.5" />
                 <span>Open Order</span>
               </button>
             </div>
-            <p className="text-[10px] text-slate-400">
-              Opens only that specific order with full details: Review, Edit Before Approval, Approve, Bill, Payment & Dispatch.
+            <p className="text-[10px] text-[#efebe0]/80">
+              Opens that specific order for Review, Approve, Bill, Payment & Dispatch.
             </p>
           </div>
         </div>
@@ -860,22 +1092,32 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
         </div>
 
         {/* Status Filter */}
-        <div className="flex items-center gap-1.5 border-l border-slate-200 pl-3">
-          <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">Status:</span>
-          {(['ALL', 'active', 'inactive'] as const).map((st) => (
+        <div className="flex items-center gap-1.5 border-l border-slate-200 pl-3 overflow-x-auto">
+          <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0">Status:</span>
+          {(['ALL', 'active', 'pending', 'reactivation_pending', 'reactivation_approved', 'inactive', 'deactivated', 'suspended', 'rejected', 'archived'] as const).map((st) => (
             <button
               key={st}
               onClick={() => {
                 setSelectedStatusFilter(st);
                 setCurrentPage(1);
               }}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-lg capitalize transition-colors cursor-pointer ${
+              className={`px-2.5 py-1 text-xs font-semibold rounded-lg capitalize transition-colors cursor-pointer shrink-0 ${
                 selectedStatusFilter === st
-                  ? 'bg-slate-800 text-white'
+                  ? st === 'archived'
+                    ? 'bg-slate-700 text-white'
+                    : st === 'pending' || st === 'reactivation_pending'
+                    ? 'bg-amber-600 text-white'
+                    : st === 'reactivation_approved'
+                    ? 'bg-teal-600 text-white'
+                    : st === 'suspended' || st === 'deactivated'
+                    ? 'bg-orange-600 text-white'
+                    : st === 'rejected'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-800 text-white'
                   : 'bg-slate-100 text-slate-600 hover:text-slate-900'
               }`}
             >
-              {st}
+              {st === 'archived' ? 'Archived' : st.replace(/_/g, ' ')}
             </button>
           ))}
         </div>
@@ -958,6 +1200,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                             {c.businessName}
                           </div>
                         )}
+                        {(c.treeLineHeadCode || c.treeLineAlphabet) && (
+                          <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#efebe0] border border-[#c6a87b]/50 text-[10px] font-mono font-semibold text-[#143f2c]">
+                            <span>{c.treeLineHeadCode || 'Tree-Line'}</span>
+                            {c.treeLineAlphabet && <span>· Alpha: {c.treeLineAlphabet}</span>}
+                          </div>
+                        )}
                       </td>
 
                       {/* Category Badge */}
@@ -991,20 +1239,61 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                         {c.phone || <span className="text-slate-300">—</span>}
                       </td>
 
-                      {/* Access Status Toggle */}
-                      <td className="py-3 px-4 text-center">
-                        <button
-                          onClick={() => handleToggleStatus(c)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
-                            isActive
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                          }`}
-                          title={`Click to ${isActive ? 'deactivate' : 'activate'} storefront access`}
-                        >
-                          {isActive ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
-                          <span className="capitalize">{isActive ? 'Active' : 'Inactive'}</span>
-                        </button>
+                      {/* Access Status & C-Rank Badge */}
+                      <td className="py-3 px-4 text-center whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-1">
+                          {c.isArchived ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
+                              <Archive className="w-3 h-3 text-slate-500" />
+                              <span>Archived</span>
+                            </span>
+                          ) : c.status === 'reactivation_pending' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                              <Clock className="w-3 h-3 text-amber-700" />
+                              <span>Reactivation Pending</span>
+                            </span>
+                          ) : c.status === 'deactivated' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-900 border border-rose-300">
+                              <ShieldAlert className="w-3 h-3 text-rose-700" />
+                              <span>Deactivated</span>
+                            </span>
+                          ) : c.approvalStatus === 'pending' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              <Clock className="w-3 h-3 text-amber-600" />
+                              <span>Pending</span>
+                            </span>
+                          ) : c.approvalStatus === 'rejected' || c.status === 'rejected' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                              <X className="w-3 h-3 text-rose-600" />
+                              <span>Rejected</span>
+                            </span>
+                          ) : c.status === 'suspended' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                              <PauseCircle className="w-3 h-3 text-orange-600" />
+                              <span>Suspended</span>
+                            </span>
+                          ) : c.status === 'reactivation_approved' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                              <ShieldCheck className="w-3 h-3 text-teal-600" />
+                              <span>Reactivated</span>
+                            </span>
+                          ) : c.status === 'active' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                              <span>Active</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              <ShieldAlert className="w-3 h-3 text-slate-500" />
+                              <span>Inactive</span>
+                            </span>
+                          )}
+                          {c.cRankAchieved && (
+                            <span className="text-[9px] font-black uppercase tracking-wider text-[#143f2c] bg-[#efebe0] border border-[#c6a87b]/30 px-1.5 py-0.5 rounded">
+                              Permanent C Rank
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Total Invoiced & Balance Due */}
@@ -1057,15 +1346,130 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
 
-                          {onStartSaleForCustomer && (
+                          {/* Quick Lifecycle Controls */}
+                          {c.isArchived ? (
                             <button
-                              onClick={() => onStartSaleForCustomer(c.name, c.phone)}
-                              className="p-1.5 text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg cursor-pointer"
-                              title="Start POS sale for this customer"
+                              type="button"
+                              disabled={isUpdatingCustomerStatus === c.id}
+                              onClick={() => handleUnarchiveCustomer(c)}
+                              className="px-2 py-1 text-xs font-bold text-[#143f2c] bg-[#efebe0] hover:bg-[#143f2c] hover:text-[#efebe0] rounded-lg cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                              title="Restore archived customer account"
                             >
-                              <CreditCard className="w-3.5 h-3.5" />
+                              <ArchiveRestore className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">Restore</span>
                             </button>
+                          ) : (
+                            <>
+                              {c.status === 'reactivation_pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdatingCustomerStatus === c.id}
+                                  onClick={() => handleLifecycleChange(c, 'reactivation_approved', 'Admin approved reactivation request')}
+                                  className="px-2 py-1 text-[10px] font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg cursor-pointer disabled:opacity-50"
+                                  title="Approve Customer Reactivation Request"
+                                >
+                                  Approve Reactivation
+                                </button>
+                              )}
+
+                              {(c.approvalStatus === 'pending' ||
+                                c.approvalStatus === 'rejected' ||
+                                c.status === 'inactive') && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdatingCustomerStatus === c.id}
+                                  onClick={() => handleApproveCustomer(c)}
+                                  className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                  title="Approve Customer Registration"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {c.approvalStatus !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdatingCustomerStatus === c.id}
+                                  onClick={() => handleRejectCustomer(c)}
+                                  className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                  title="Mark Customer as Rejected"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {c.status === 'suspended' || c.status === 'deactivated' ? (
+                                <button
+                                  type="button"
+                                  disabled={isUpdatingCustomerStatus === c.id}
+                                  onClick={() => handleLifecycleChange(c, 'reactivation_approved', 'Admin reactivated account')}
+                                  className="p-1.5 text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                  title="Reactivate Account"
+                                >
+                                  <PlayCircle className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                c.approvalStatus !== 'rejected' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isUpdatingCustomerStatus === c.id}
+                                      onClick={() => handleSuspendCustomer(c)}
+                                      className="p-1.5 text-orange-600 hover:text-orange-800 hover:bg-orange-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                      title="Suspend / Place On Hold"
+                                    >
+                                      <PauseCircle className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isUpdatingCustomerStatus === c.id}
+                                      onClick={() => handleLifecycleChange(c, 'deactivated', 'Admin deactivated member account')}
+                                      className="px-1.5 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                      title="Deactivate Member (Blocks ordering until reactivated)"
+                                    >
+                                      Deactivate
+                                    </button>
+                                  </>
+                                )
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isUpdatingCustomerStatus === c.id}
+                                onClick={() => handleEvaluateCRank(c)}
+                                className="px-1.5 py-1 text-[10px] font-bold text-[#143f2c] bg-[#efebe0] hover:bg-[#143f2c] hover:text-[#efebe0] rounded-lg cursor-pointer disabled:opacity-50"
+                                title="Evaluate Permanent C Rank Qualification (4 Direct C or 3 C + 1 Upgraded F/B)"
+                              >
+                                C-Rank
+                              </button>
+
+                              {/* Soft Archive Action (In-app confirmation modal, never deletes data) */}
+                              <button
+                                type="button"
+                                disabled={isUpdatingCustomerStatus === c.id}
+                                onClick={() => setArchiveConfirmTarget(c)}
+                                className="p-1.5 text-slate-500 hover:text-[#143f2c] hover:bg-[#efebe0] rounded-lg cursor-pointer disabled:opacity-50"
+                                title="Soft Archive Customer (Preserves all records in DB)"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           )}
+
+                          {onStartSaleForCustomer &&
+                            c.status === 'active' &&
+                            c.approvalStatus !== 'rejected' &&
+                            c.approvalStatus !== 'pending' &&
+                            !c.isArchived && (
+                              <button
+                                type="button"
+                                onClick={() => onStartSaleForCustomer(c.name, c.phone)}
+                                className="p-1.5 text-[#143f2c] hover:text-[#143f2c] hover:bg-[#efebe0] rounded-lg cursor-pointer"
+                                title="Start POS sale for this customer"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                         </div>
                       </td>
                     </tr>
@@ -1286,7 +1690,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Default customer password: <span className="font-mono text-amber-300">Wholesale2026!</span>
+                Password securely salted &amp; hashed. Share this Serial ID with the client for portal login.
               </p>
             </div>
 
@@ -1326,54 +1730,127 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
       {/* --------------------------------------------------------------------- */}
       {/* 3. CUSTOMER PROFILE MODAL (4 TABS: OVERVIEW, BILLING, ORDERS, STATEMENT)*/}
       {/* --------------------------------------------------------------------- */}
-      {profileCustomer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+      {liveProfileCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#143f2c]/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-[#d8d1c2]">
             {/* Header */}
-            <div className="p-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+            <div className="p-5 border-b border-[#d8d1c2] bg-[#efebe0]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-base">
-                  {profileCustomer.category}
+                <div className="w-10 h-10 rounded-xl bg-[#143f2c] text-white flex items-center justify-center font-bold text-base shrink-0">
+                  {liveProfileCustomer.category}
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-slate-900">{profileCustomer.name}</h3>
-                    <span className="font-mono text-xs font-bold bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-                      {profileCustomer.serialNumber || 'No Serial'}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-[#143f2c]">{liveProfileCustomer.name}</h3>
+                    <span className="font-mono text-xs font-bold bg-white px-2 py-0.5 rounded border border-[#d8d1c2] text-[#143f2c]">
+                      {liveProfileCustomer.serialNumber || 'No Serial'}
                     </span>
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        profileCustomer.status === 'inactive'
+                        liveProfileCustomer.isArchived
+                          ? 'bg-slate-200 text-slate-800'
+                          : liveProfileCustomer.approvalStatus === 'pending'
+                          ? 'bg-amber-100 text-amber-800'
+                          : liveProfileCustomer.approvalStatus === 'rejected'
                           ? 'bg-rose-100 text-rose-800'
+                          : liveProfileCustomer.status === 'suspended'
+                          ? 'bg-orange-100 text-orange-800'
+                          : liveProfileCustomer.status === 'inactive'
+                          ? 'bg-slate-100 text-slate-700'
                           : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {profileCustomer.status || 'active'}
+                      {liveProfileCustomer.isArchived
+                        ? 'Archived'
+                        : liveProfileCustomer.approvalStatus === 'pending'
+                        ? 'Pending Approval'
+                        : liveProfileCustomer.approvalStatus === 'rejected'
+                        ? 'Rejected'
+                        : liveProfileCustomer.status === 'suspended'
+                        ? 'Suspended (On Hold)'
+                        : liveProfileCustomer.status === 'inactive'
+                        ? 'Inactive'
+                        : 'Active'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Category {profileCustomer.category} Wholesale Buyer · Registered{' '}
-                    {profileCustomer.registrationDate
-                      ? new Date(profileCustomer.registrationDate).toLocaleDateString('en-GB')
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Category {liveProfileCustomer.category} Wholesale Buyer · Registered{' '}
+                    {liveProfileCustomer.registrationDate
+                      ? new Date(liveProfileCustomer.registrationDate).toLocaleDateString('en-GB')
                       : '—'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {liveProfileCustomer.isArchived ? (
+                  <button
+                    type="button"
+                    disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                    onClick={() => handleUnarchiveCustomer(liveProfileCustomer)}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#143f2c] text-white hover:bg-[#143f2c]/90 cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    Restore Account
+                  </button>
+                ) : (
+                  <>
+                    {(liveProfileCustomer.approvalStatus !== 'approved' ||
+                      liveProfileCustomer.status === 'inactive') && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                        onClick={() => handleApproveCustomer(liveProfileCustomer)}
+                        className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        Approve
+                      </button>
+                    )}
+                    {liveProfileCustomer.approvalStatus !== 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                        onClick={() => handleRejectCustomer(liveProfileCustomer)}
+                        className="px-3 py-1.5 text-xs font-bold rounded-lg bg-rose-50 border border-rose-300 text-rose-800 hover:bg-rose-100 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    )}
+                    {liveProfileCustomer.status === 'suspended' ? (
+                      <button
+                        type="button"
+                        disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                        onClick={() => handleReactivateCustomer(liveProfileCustomer)}
+                        className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        Reactivate
+                      </button>
+                    ) : (
+                      liveProfileCustomer.approvalStatus !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                          onClick={() => handleSuspendCustomer(liveProfileCustomer)}
+                          className="px-3 py-1.5 text-xs font-bold rounded-lg bg-orange-50 border border-orange-300 text-orange-800 hover:bg-orange-100 cursor-pointer transition-colors disabled:opacity-50"
+                        >
+                          Suspend
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      disabled={isUpdatingCustomerStatus === liveProfileCustomer.id}
+                      onClick={() => setArchiveConfirmTarget(liveProfileCustomer)}
+                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-[#d8d1c2] text-[#143f2c] hover:bg-[#efebe0] cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      Archive
+                    </button>
+                  </>
+                )}
                 <button
-                  onClick={() => handleToggleStatus(profileCustomer)}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
-                    profileCustomer.status === 'inactive'
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                      : 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
-                  }`}
-                >
-                  {profileCustomer.status === 'inactive' ? 'Activate Access' : 'Deactivate Access'}
-                </button>
-                <button
+                  type="button"
                   onClick={() => setProfileCustomer(null)}
-                  className="text-slate-400 hover:text-slate-700 text-xl font-bold p-1 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 text-xl font-bold p-1 cursor-pointer ml-1"
+                  aria-label="Close customer profile"
                 >
                   &times;
                 </button>
@@ -1381,7 +1858,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
             </div>
 
             {/* 4 Tabs Bar */}
-            <div className="flex border-b border-slate-200 bg-white px-5 gap-4 text-xs font-bold">
+            <div className="flex border-b border-[#d8d1c2] bg-white px-5 gap-4 text-xs font-bold overflow-x-auto">
               {[
                 { id: 'overview', label: 'Overview' },
                 { id: 'billing', label: `Billing History (${profileSales.length})` },
@@ -1391,10 +1868,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                 <button
                   key={tab.id}
                   onClick={() => setProfileActiveTab(tab.id as any)}
-                  className={`py-3 border-b-2 transition-colors cursor-pointer ${
+                  className={`py-3 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                     profileActiveTab === tab.id
-                      ? 'border-slate-900 text-slate-900'
-                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                      ? 'border-[#143f2c] text-[#143f2c]'
+                      : 'border-transparent text-slate-500 hover:text-[#143f2c]'
                   }`}
                 >
                   {tab.label}
@@ -1407,32 +1884,65 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
               {/* Tab 1: Overview */}
               {profileActiveTab === 'overview' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-100">
-                    <span className="font-bold text-slate-500 text-[11px] uppercase tracking-wider block">
+                  <div className="bg-[#efebe0] p-4 rounded-xl space-y-2 border border-[#d8d1c2]">
+                    <span className="font-bold text-[#143f2c] text-[11px] uppercase tracking-wider block">
                       Account & Access Details
                     </span>
-                    <div className="flex justify-between py-1 border-b border-slate-200/60">
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
                       <span className="text-slate-500">Serial Code:</span>
-                      <strong className="font-mono text-slate-900">{profileCustomer.serialNumber || '—'}</strong>
+                      <strong className="font-mono text-[#143f2c]">{liveProfileCustomer.serialNumber || '—'}</strong>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-200/60">
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
                       <span className="text-slate-500">4-Digit Customer Code:</span>
-                      <strong className="font-mono text-slate-900 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                        {profileCustomer.fourDigitCode || '—'}
+                      <strong className="font-mono text-[#143f2c] font-bold bg-[#efebe0] px-2 py-0.5 rounded border border-[#c6a87b]/20">
+                        {liveProfileCustomer.fourDigitCode || '—'}
                       </strong>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-200/60">
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
                       <span className="text-slate-500">Assigned Category:</span>
-                      <strong className="text-slate-900">Category {profileCustomer.category}</strong>
+                      <strong className="text-[#143f2c]">Category {liveProfileCustomer.category}</strong>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-200/60">
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
                       <span className="text-slate-500">Admin Short Code:</span>
-                      <strong className="font-mono text-slate-900">{profileCustomer.shortCode || '—'}</strong>
+                      <strong className="font-mono text-[#143f2c]">{liveProfileCustomer.shortCode || '—'}</strong>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
+                      <span className="text-slate-500">Tree-Line Head:</span>
+                      <strong className="text-[#143f2c]">
+                        {liveProfileCustomer.treeLineHeadName || liveProfileCustomer.treeLineHeadCode || '—'}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-[#d8d1c2]">
+                      <span className="text-slate-500">Tree-Line Alphabet:</span>
+                      <strong className="font-mono text-[#143f2c]">
+                        {liveProfileCustomer.treeLineAlphabet || '—'}
+                      </strong>
                     </div>
                     <div className="flex justify-between py-1">
                       <span className="text-slate-500">Access Status:</span>
-                      <strong className={profileCustomer.status === 'inactive' ? 'text-rose-600' : 'text-emerald-700'}>
-                        {profileCustomer.status === 'inactive' ? 'Inactive / Suspended' : 'Active & Authorized'}
+                      <strong
+                        className={
+                          liveProfileCustomer.isArchived ||
+                          liveProfileCustomer.approvalStatus === 'rejected' ||
+                          liveProfileCustomer.status === 'suspended' ||
+                          liveProfileCustomer.status === 'inactive'
+                            ? 'text-rose-700'
+                            : liveProfileCustomer.approvalStatus === 'pending'
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                        }
+                      >
+                        {liveProfileCustomer.isArchived
+                          ? 'Soft Archived'
+                          : liveProfileCustomer.approvalStatus === 'pending'
+                          ? 'Pending Admin Approval'
+                          : liveProfileCustomer.approvalStatus === 'rejected'
+                          ? 'Rejected'
+                          : liveProfileCustomer.status === 'suspended'
+                          ? 'Suspended (On Hold)'
+                          : liveProfileCustomer.status === 'inactive'
+                          ? 'Inactive'
+                          : 'Active & Authorized'}
                       </strong>
                     </div>
                   </div>
@@ -1443,20 +1953,20 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                     </span>
                     <div className="flex justify-between py-1 border-b border-slate-200/60">
                       <span className="text-slate-500">Business Name:</span>
-                      <strong className="text-slate-900">{profileCustomer.businessName || '—'}</strong>
+                      <strong className="text-slate-900">{liveProfileCustomer.businessName || '—'}</strong>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-200/60">
                       <span className="text-slate-500">Phone Number:</span>
-                      <strong className="font-mono text-slate-900">{profileCustomer.phone || '—'}</strong>
+                      <strong className="font-mono text-slate-900">{liveProfileCustomer.phone || '—'}</strong>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-200/60">
                       <span className="text-slate-500">PAN / VAT:</span>
-                      <strong className="font-mono text-slate-900">{profileCustomer.panVat || '—'}</strong>
+                      <strong className="font-mono text-slate-900">{liveProfileCustomer.panVat || '—'}</strong>
                     </div>
                     <div className="flex justify-between py-1">
                       <span className="text-slate-500">Location:</span>
                       <strong className="text-slate-900">
-                        {[profileCustomer.city, profileCustomer.address].filter(Boolean).join(', ') || '—'}
+                        {[liveProfileCustomer.city, liveProfileCustomer.address].filter(Boolean).join(', ') || '—'}
                       </strong>
                     </div>
                   </div>
@@ -1470,42 +1980,42 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                       <div className="bg-white/10 p-2.5 rounded-xl border border-white/10">
                         <span className="text-[10px] text-slate-300 block">Opening Balance</span>
                         <span className="text-xs font-bold font-mono text-white mt-0.5 block">
-                          {formatNpr(profileCustomer.openingBalanceNpr || 0)}
+                          {formatNpr(liveProfileCustomer.openingBalanceNpr || 0)}
                         </span>
                       </div>
                       <div className="bg-white/10 p-2.5 rounded-xl border border-white/10">
                         <span className="text-[10px] text-slate-300 block">Total Invoiced</span>
                         <span className="text-xs font-bold font-mono text-white mt-0.5 block">
-                          {formatNpr(customerFinancialMap[profileCustomer.id]?.totalInvoiced || 0)}
+                          {formatNpr(customerFinancialMap[liveProfileCustomer.id]?.totalInvoiced || 0)}
                         </span>
                       </div>
                       <div className="bg-white/10 p-2.5 rounded-xl border border-white/10">
                         <span className="text-[10px] text-emerald-300 block">Payments Recorded</span>
                         <span className="text-xs font-bold font-mono text-emerald-300 mt-0.5 block">
-                          {formatNpr(customerFinancialMap[profileCustomer.id]?.totalPaid || 0)}
+                          {formatNpr(customerFinancialMap[liveProfileCustomer.id]?.totalPaid || 0)}
                         </span>
                       </div>
                       <div className="bg-white/10 p-2.5 rounded-xl border border-white/10">
                         <span className="text-[10px] text-amber-300 block">Unallocated Advances</span>
                         <span className="text-xs font-bold font-mono text-amber-300 mt-0.5 block">
-                          {formatNpr(customerFinancialMap[profileCustomer.id]?.unallocatedAdvance || 0)}
+                          {formatNpr(customerFinancialMap[liveProfileCustomer.id]?.unallocatedAdvance || 0)}
                         </span>
                       </div>
                       <div className="bg-white/10 p-2.5 rounded-xl border border-white/10 col-span-2 sm:col-span-1">
                         <span className="text-[10px] text-rose-300 block font-bold">Net Balance Due</span>
                         <span className="text-sm font-black font-mono text-rose-300 mt-0.5 block">
-                          {formatNpr(customerFinancialMap[profileCustomer.id]?.balanceDue || 0)}
+                          {formatNpr(customerFinancialMap[liveProfileCustomer.id]?.balanceDue || 0)}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {profileCustomer.notes && (
+                  {liveProfileCustomer.notes && (
                     <div className="sm:col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
                       <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
                         Administrator Notes:
                       </span>
-                      <p className="text-slate-700 italic">{profileCustomer.notes}</p>
+                      <p className="text-slate-700 italic">{liveProfileCustomer.notes}</p>
                     </div>
                   )}
                 </div>
@@ -1581,7 +2091,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                 <div className="space-y-3">
                   {profileOrders.length === 0 ? (
                     <div className="py-8 text-center text-slate-400">
-                      No storefront orders placed under serial code {profileCustomer.serialNumber}.
+                      No storefront orders placed under serial code {liveProfileCustomer.serialNumber}.
                     </div>
                   ) : (
                     <table className="w-full text-left text-xs">
@@ -1863,6 +2373,12 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                 <span>{orderReviewActionNotice}</span>
               </div>
             )}
+            {orderReviewError && (
+              <div className="p-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-800 flex items-center gap-2 font-medium">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{orderReviewError}</span>
+              </div>
+            )}
 
             {/* Body */}
             <div className="p-5 space-y-4 max-h-[68vh] overflow-y-auto">
@@ -2045,6 +2561,76 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
               )}
             </div>
 
+            {/* Inline Reject / Dispatch Forms inside Modal (No browser prompts) */}
+            {orderRejectMode && (
+              <div className="px-5 py-3.5 bg-rose-50 border-t border-rose-200 space-y-2.5">
+                <div className="text-xs font-bold text-rose-900">Reject Order #{selectedOrderForReview.orderNumber}</div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={orderRejectReason}
+                    onChange={(e) => setOrderRejectReason(e.target.value)}
+                    placeholder="Enter rejection reason (optional)..."
+                    className="flex-1 bg-white border border-rose-300 rounded-xl px-3 py-2 text-xs text-slate-900"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOrderRejectMode(false)}
+                      className="px-3 py-2 bg-white border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmRejectOrder}
+                      className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs cursor-pointer"
+                    >
+                      Confirm Reject
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {orderDispatchMode && (
+              <div className="px-5 py-3.5 bg-[#efebe0] border-t border-[#d8d1c2] space-y-2.5">
+                <div className="text-xs font-bold text-[#143f2c]">Dispatch Order #{selectedOrderForReview.orderNumber}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={dispatchTransporter}
+                    onChange={(e) => setDispatchTransporter(e.target.value)}
+                    placeholder="Cargo / Transporter name"
+                    className="bg-white border border-[#d8d1c2] rounded-xl px-3 py-2 text-xs text-[#26364A]"
+                  />
+                  <input
+                    type="text"
+                    value={dispatchTracking}
+                    onChange={(e) => setDispatchTracking(e.target.value)}
+                    placeholder="Bilty / Tracking Number"
+                    className="bg-white border border-[#d8d1c2] rounded-xl px-3 py-2 text-xs font-mono text-[#26364A]"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOrderDispatchMode(false)}
+                    className="px-3 py-2 bg-white border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmDispatchOrder}
+                    className="px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold rounded-xl text-xs cursor-pointer"
+                  >
+                    Confirm Dispatch
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Footer Action Buttons */}
             <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <button
@@ -2060,7 +2646,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                   <>
                     <button
                       type="button"
-                      onClick={handleRejectOrder}
+                      onClick={() => {
+                        setOrderDispatchMode(false);
+                        setOrderRejectMode(true);
+                      }}
                       className="px-3.5 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 font-bold text-xs rounded-xl cursor-pointer"
                     >
                       Reject Order
@@ -2068,7 +2657,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                     <button
                       type="button"
                       onClick={handleApproveOrder}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5 shadow-sm"
+                      className="px-4 py-2 bg-[#c6a87b] hover:bg-[#143f2c] text-[#143f2c] hover:text-[#efebe0] font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5 shadow-sm"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       <span>Approve Order</span>
@@ -2080,7 +2669,10 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                   <>
                     <button
                       type="button"
-                      onClick={handleRejectOrder}
+                      onClick={() => {
+                        setOrderDispatchMode(false);
+                        setOrderRejectMode(true);
+                      }}
                       className="px-3.5 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 font-bold text-xs rounded-xl cursor-pointer"
                     >
                       Reject Order
@@ -2093,7 +2685,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                           setSelectedOrderForReview(null);
                           onStartSaleForCustomer(order);
                         }}
-                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
+                        className="px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
                       >
                         <CreditCard className="w-4 h-4" />
                         <span>Open in POS Counter</span>
@@ -2121,7 +2713,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                         if (linkedSale) {
                           handleOpenInvoicePayment(linkedSale);
                         } else {
-                          alert(`Invoice #${selectedOrderForReview.invoiceNumber} recorded. Visit Transactions or Customer Profile to record payments.`);
+                          setOrderReviewActionNotice(`Invoice #${selectedOrderForReview.invoiceNumber} recorded. Visit Billing History tab in Customer Profile to record payments.`);
                         }
                       }}
                       className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5"
@@ -2132,8 +2724,11 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                     {/* Dispatch Button */}
                     <button
                       type="button"
-                      onClick={handleMarkDispatched}
-                      className="px-4 py-2 bg-purple-700 hover:bg-purple-600 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5"
+                      onClick={() => {
+                        setOrderRejectMode(false);
+                        setOrderDispatchMode(true);
+                      }}
+                      className="px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5"
                     >
                       <Truck className="w-4 h-4" />
                       <span>Dispatch Order</span>
@@ -2312,6 +2907,42 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({ onStartSaleFor
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Archive Customer Confirmation Modal (Replaces window.confirm) */}
+      {archiveConfirmTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#143f2c]/70 backdrop-blur-xs">
+          <div className="bg-white border border-[#d8d1c2] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#efebe0] text-[#143f2c] flex items-center justify-center shrink-0">
+                <Archive className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[#143f2c]">Archive Customer Account?</h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  <strong>{archiveConfirmTarget.name}</strong> ({archiveConfirmTarget.serialNumber || '—'}) will be soft-archived and blocked from storefront sign-in. All orders, invoices, and ledger history remain safely preserved and can be restored anytime.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#d8d1c2]">
+              <button
+                type="button"
+                onClick={() => setArchiveConfirmTarget(null)}
+                className="min-h-[40px] px-4 py-2 border border-[#d8d1c2] text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isUpdatingCustomerStatus === archiveConfirmTarget.id}
+                onClick={handleConfirmArchiveCustomer}
+                className="min-h-[40px] px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold rounded-xl text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isUpdatingCustomerStatus === archiveConfirmTarget.id ? 'Archiving...' : 'Confirm Archive'}
+              </button>
+            </div>
           </div>
         </div>
       )}

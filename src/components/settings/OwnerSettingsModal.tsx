@@ -20,6 +20,7 @@ export const OwnerSettingsModal: React.FC<OwnerSettingsModalProps> = ({ isOpen, 
   const [pinInput, setPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [pinMsg, setPinMsg] = useState<string | null>(null);
+  const [confirmDisablePin, setConfirmDisablePin] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   if (!isOpen) return null;
@@ -55,10 +56,9 @@ export const OwnerSettingsModal: React.FC<OwnerSettingsModalProps> = ({ isOpen, 
   };
 
   const handleRemovePin = async () => {
-    if (confirm('Disable owner PIN lock?')) {
-      await removeOwnerPin();
-      setPinMsg('PIN lock disabled.');
-    }
+    await removeOwnerPin();
+    setConfirmDisablePin(false);
+    setPinMsg('PIN lock disabled.');
   };
 
   return (
@@ -286,13 +286,32 @@ export const OwnerSettingsModal: React.FC<OwnerSettingsModalProps> = ({ isOpen, 
                 <ShieldCheck className="w-4 h-4" />
                 <span>Owner PIN is active.</span>
               </span>
-              <button
-                type="button"
-                onClick={handleRemovePin}
-                className="text-rose-600 hover:text-rose-800 font-semibold underline text-xs"
-              >
-                Disable PIN Lock
-              </button>
+              {confirmDisablePin ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRemovePin}
+                    className="px-2.5 py-1 bg-rose-600 text-white font-bold rounded text-xs cursor-pointer"
+                  >
+                    Confirm Disable
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisablePin(false)}
+                    className="px-2.5 py-1 border border-slate-300 text-slate-600 font-semibold rounded text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisablePin(true)}
+                  className="text-rose-600 hover:text-rose-800 font-semibold underline text-xs cursor-pointer"
+                >
+                  Disable PIN Lock
+                </button>
+              )}
             </div>
           ) : (
             <form onSubmit={handleUpdatePin} className="flex flex-wrap items-end gap-2">

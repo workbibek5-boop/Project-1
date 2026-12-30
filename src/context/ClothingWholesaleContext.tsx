@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   ClothingProduct,
   ProductVariant,
@@ -24,10 +24,40 @@ import {
   CustomerAdvanceRecord,
   BackupValidationResult,
   RestoreBackupOptions,
+  AccountingSettings,
+  PackageAllocationRecord,
+  MatrixPlacementNode,
+  AccountingCommissionRecord,
+  AccountingSettlementRecord,
+  AccountingSettlementTarget,
+  AccountingAuditLogRecord,
+  AccountingDashboardMetrics,
+  MemberPayableSummary,
+  MatrixTreeConfig,
+  MatrixPlacementHistoryRecord,
+  CommissionRuleConfig,
+  CommissionConfigPreviewResult,
+  CommissionConfigHistoryRecord,
+  AccountStatus,
+  BusinessRuleConfig,
+  BusinessRuleHistoryRecord,
+  BinaryTreeNode,
+  BinaryMatchLogRecord,
+  CommissionAdjustmentRecord,
+  GpgMonthlyStateRecord,
+  TokenWalletRecord,
+  TokenVoucherRecord,
+  EntitlementLedgerRecord,
+  TradeInquiryRecord,
+  CentralOrderItem,
+  computeAccountingSummary,
   clothingDb,
 } from '../db/indexedDb';
+import { createDefaultBusinessRuleConfig } from '../utils/businessEngine';
 import { INITIAL_CLOTHING_PRODUCTS } from '../data/clothingSeed';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { safeStorage } from '../utils/safeStorage';
+import { getCleanTestAppSettings, isCleanTestModeEnabled } from '../config/cleanTestConfig';
 
 export interface BusinessMetrics {
   totalInventoryPieces: number;
@@ -48,6 +78,7 @@ interface ClothingWholesaleContextType {
   // Database & Offline status
   isOnline: boolean;
   isDbReady: boolean;
+  isAdminDataLoaded: boolean;
   dbError: string | null;
 
   // Data collections
@@ -62,13 +93,41 @@ interface ClothingWholesaleContextType {
   expenses: WholesaleExpense[];
   categories: WholesaleCategory[];
   serialUsers: SerialUserAccount[];
+  serialCounters: SerialCounterRecord[];
   centralOrders: CentralOrder[];
   billingCounters: BillingCounter[];
   settings: AppSettings;
   metrics: BusinessMetrics;
 
+  // Accounting Module collections & computed summary
+  accountingSettings: AccountingSettings;
+  packageAllocations: PackageAllocationRecord[];
+  matrixPlacements: MatrixPlacementNode[];
+  accountingCommissions: AccountingCommissionRecord[];
+  accountingSettlements: AccountingSettlementRecord[];
+  accountingAuditLogs: AccountingAuditLogRecord[];
+  accountingMetrics: AccountingDashboardMetrics;
+  memberPayables: MemberPayableSummary[];
+  matrixTrees: MatrixTreeConfig[];
+  matrixPlacementHistory: MatrixPlacementHistoryRecord[];
+  commissionRuleConfig: CommissionRuleConfig;
+  commissionConfigHistory: CommissionConfigHistoryRecord[];
+
+  // V8 Binary, Unified Rules, GPG, Tokens, Entitlements & Trade Inquiries
+  businessRuleConfig: BusinessRuleConfig;
+  businessRuleHistory: BusinessRuleHistoryRecord[];
+  binaryNodes: BinaryTreeNode[];
+  binaryMatchLogs: BinaryMatchLogRecord[];
+  commissionAdjustments: CommissionAdjustmentRecord[];
+  gpgMonthlyStates: GpgMonthlyStateRecord[];
+  tokenWallets: TokenWalletRecord[];
+  tokenVouchers: TokenVoucherRecord[];
+  entitlementLedgers: EntitlementLedgerRecord[];
+  tradeInquiries: TradeInquiryRecord[];
+
   // Actions
   refreshAllData: () => Promise<void>;
+  ensureAdminDataLoaded: () => Promise<void>;
   saveProduct: (product: ClothingProduct) => Promise<{ success: boolean; error?: string }>;
   deleteProduct: (id: string) => Promise<{ success: boolean; error?: string }>;
   
@@ -125,13 +184,16 @@ interface ClothingWholesaleContextType {
   }) => Promise<{ customer: WholesaleCustomer; serialNumber: string }>;
   setCustomerAccessStatus: (
     customerId: string,
-    status: 'active' | 'inactive' | 'suspended',
+    status: AccountStatus,
     approvalStatus?: 'approved' | 'pending' | 'rejected'
   ) => Promise<void>;
   approveCustomer: (customerId: string, category?: CustomerCategory) => Promise<{ success: boolean; error?: string }>;
   rejectCustomer: (customerId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
   suspendCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
   reactivateCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
+  deactivateCustomer: (customerId: string, reason?: string) => Promise<{ success: boolean; error?: string }>;
+  requestCustomerReactivation: (customerId: string, reason: string) => Promise<{ success: boolean; error?: string }>;
+  approveCustomerReactivation: (customerId: string, actor?: string) => Promise<{ success: boolean; error?: string }>;
   archiveCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
   unarchiveCustomer: (customerId: string) => Promise<{ success: boolean; error?: string }>;
   detectBackupCollisions: (backupData: any) => Promise<{
@@ -199,6 +261,226 @@ interface ClothingWholesaleContextType {
   exportProductsCsv: () => void;
   exportSalesCsv: () => void;
   exportInventoryCsv: () => void;
+
+  // Accounting Module Actions
+  saveAccountingSettings: (
+    nextSettings: Omit<AccountingSettings, 'id' | 'updatedAt'>,
+    actor?: string
+  ) => Promise<{ success: boolean; settings?: AccountingSettings; error?: string }>;
+  placeMemberInMatrix: (
+    customerId: string,
+    sponsorCustomerId?: string | null,
+    actor?: string
+  ) => Promise<{ success: boolean; placement?: MatrixPlacementNode; error?: string }>;
+  recordPackageAllocation: (params: {
+    customerId: string;
+    sourceType: 'cash_sale' | 'central_order' | 'direct_c_package';
+    saleId?: string;
+    invoiceNumber?: string;
+    orderId?: string;
+    orderNumber?: string;
+    sourceKey?: string;
+    notes?: string;
+    actor?: string;
+  }) => Promise<{ success: boolean; allocation?: PackageAllocationRecord; error?: string }>;
+  issueRapidMoney: (
+    customerId: string,
+    packageAllocationId: string,
+    actor?: string
+  ) => Promise<{ success: boolean; commission?: AccountingCommissionRecord; error?: string }>;
+  distributeMatrixCommission: (
+    packageAllocationId: string,
+    actor?: string,
+    options?: { treeId?: string; transactionDate?: string }
+  ) => Promise<{ success: boolean; commissions?: AccountingCommissionRecord[]; error?: string }>;
+  recordAccountingSettlement: (params: {
+    targetType: AccountingSettlementTarget;
+    customerId?: string;
+    amount: number;
+    paymentMethod: 'bank_transfer' | 'cash' | 'fonepay_qr' | 'cheque' | 'tax_challan';
+    referenceNumber: string;
+    notes?: string;
+    idempotencyKey?: string;
+    actor?: string;
+  }) => Promise<{ success: boolean; settlement?: AccountingSettlementRecord; error?: string }>;
+
+  // Matrix Management & Configurable Commission Engine Actions
+  saveMatrixTreeConfig: (
+    config: Omit<MatrixTreeConfig, 'createdAt' | 'updatedAt'> & { createdAt?: string },
+    actor?: string
+  ) => Promise<{ success: boolean; tree?: MatrixTreeConfig; error?: string }>;
+  placeMemberInMatrixAdvanced: (params: {
+    treeId?: string;
+    customerId: string;
+    sponsorCustomerId?: string | null;
+    parentCustomerId?: string | null;
+    positionIndex?: number | null;
+    placementMode?: 'manual' | 'automatic_bfs';
+    isTreeHead?: boolean;
+    actor?: string;
+    reason?: string;
+  }) => Promise<{ success: boolean; placement?: MatrixPlacementNode; error?: string }>;
+  moveMemberPlacement: (params: {
+    treeId?: string;
+    customerId: string;
+    newParentCustomerId: string | null;
+    newPositionIndex: number;
+    newSponsorCustomerId?: string | null;
+    reason: string;
+    actor: string;
+    authorizationConfirmed: boolean;
+  }) => Promise<{ success: boolean; placement?: MatrixPlacementNode; error?: string }>;
+  createMemberAndPlaceInTree: (params: {
+    name: string;
+    category: CustomerCategory;
+    businessName?: string;
+    phone?: string;
+    city?: string;
+    address?: string;
+    notes?: string;
+    treeId?: string;
+    sponsorCustomerId?: string | null;
+    parentCustomerId?: string | null;
+    positionIndex?: number | null;
+    placementMode?: 'manual' | 'automatic_bfs';
+    isTreeHead?: boolean;
+    actor?: string;
+  }) => Promise<{
+    success: boolean;
+    customer?: WholesaleCustomer;
+    serialNumber?: string;
+    placement?: MatrixPlacementNode;
+    error?: string;
+  }>;
+  saveCommissionRuleConfig: (params: {
+    config: Omit<CommissionRuleConfig, 'id' | 'version' | 'updatedAt' | 'updatedBy'>;
+    effectiveDate: string;
+    reason: string;
+    actor?: string;
+    acknowledgePoolOverflow?: boolean;
+  }) => Promise<{
+    success: boolean;
+    config?: CommissionRuleConfig;
+    preview?: CommissionConfigPreviewResult;
+    error?: string;
+  }>;
+  reassignTreeHead: (params: {
+    treeId?: string;
+    newHeadCustomerId: string;
+    reason: string;
+    actor?: string;
+    authorizationConfirmed: boolean;
+  }) => Promise<{ success: boolean; headNode?: MatrixPlacementNode; error?: string }>;
+
+  // V8 Actions: Unified Rules, F/B/C Packages, C Rank, Binary L/R, Wallet Release/Adjust, GPG, Tokens, Entitlements, Lifecycle Orders & Inquiries
+  saveBusinessRuleConfig: (params: {
+    config: BusinessRuleConfig;
+    actor?: string;
+    changeNotes?: string;
+  }) => Promise<{ success: boolean; config?: BusinessRuleConfig; error?: string }>;
+  recordPackageAllocationForPackage: (params: {
+    customerId: string;
+    packageType: CustomerCategory;
+    sourceType: 'cash_sale' | 'central_order' | 'direct_c_package' | 'package_upgrade';
+    sourceKey?: string;
+    saleId?: string;
+    invoiceNumber?: string;
+    orderId?: string;
+    orderNumber?: string;
+    upgradeFromCategory?: CustomerCategory;
+    upgradeDeltaOnly?: boolean;
+    notes?: string;
+    actor?: string;
+    autoMatchBinary?: boolean;
+  }) => Promise<{ success: boolean; allocation?: PackageAllocationRecord; error?: string }>;
+  recalculateCustomerCRank: (customerId: string) => Promise<{ achieved: boolean; optionMatched: string; explanation: string }>;
+  placeMemberInBinaryTree: (params: {
+    customerId: string;
+    parentNodeId: string | null;
+    side: 'ROOT' | 'L' | 'R';
+    sponsorCustomerId?: string | null;
+    actor?: string;
+  }) => Promise<{ success: boolean; node?: BinaryTreeNode; error?: string }>;
+  runBinaryMatchingForPackage: (
+    packageAllocationId: string,
+    actor?: string
+  ) => Promise<{ success: boolean; matchLogs?: BinaryMatchLogRecord[]; error?: string }>;
+  approveCommissionRecords: (
+    commissionIds: string[],
+    actor?: string
+  ) => Promise<{ success: boolean; count: number; error?: string }>;
+  releaseMonthlyCommissions: (params: {
+    customerId?: string;
+    actor?: string;
+    issueTokens?: boolean;
+  }) => Promise<{ success: boolean; releasedCount: number; releasedNetTotal: number; tokensIssued: number; error?: string }>;
+  recordCommissionAdjustment: (params: {
+    customerId: string;
+    adjustmentType: 'credit' | 'debit';
+    amount: number;
+    reason: string;
+    walletStageTarget?: 'pending' | 'approved' | 'released';
+    actor?: string;
+  }) => Promise<{ success: boolean; adjustment?: CommissionAdjustmentRecord; error?: string }>;
+  getOrInitGpgState: (customerId: string, monthKey?: string) => Promise<GpgMonthlyStateRecord | null>;
+  requestGpgNextMonthSwitch: (
+    customerId: string,
+    nextMode: 'personal' | 'team',
+    currentMonthKey?: string
+  ) => Promise<{ success: boolean; state?: GpgMonthlyStateRecord; error?: string }>;
+  creditGpgQualificationVolume: (params: {
+    customerId: string;
+    volumeInr: number;
+    monthKey?: string;
+    actor?: string;
+  }) => Promise<{ success: boolean; state?: GpgMonthlyStateRecord; error?: string }>;
+  issueTokensToCustomer: (params: {
+    customerId: string;
+    tokens: number;
+    reason?: string;
+    actor?: string;
+  }) => Promise<{ success: boolean; wallet?: TokenWalletRecord; error?: string }>;
+  createTokenCashCounterVoucher: (params: {
+    customerId: string;
+    tokensRequested: number;
+  }) => Promise<{ success: boolean; voucher?: TokenVoucherRecord; error?: string }>;
+  redeemTokenVoucherAtCashCounter: (params: {
+    voucherCodeOrId: string;
+    staffName: string;
+    counterReference?: string;
+  }) => Promise<{ success: boolean; voucher?: TokenVoucherRecord; error?: string }>;
+  ensureCustomerEntitlement: (customerId: string, packageType?: CustomerCategory) => Promise<EntitlementLedgerRecord | null>;
+  submitPendingCentralOrder: (
+    orderDraft: Omit<CentralOrder, 'orderNumber' | 'status'> & { orderNumber?: string }
+  ) => Promise<{ success: boolean; order?: CentralOrder; error?: string }>;
+  customerCancelPendingOrder: (
+    orderId: string,
+    customerId: string,
+    reason?: string
+  ) => Promise<{ success: boolean; order?: CentralOrder; error?: string }>;
+  adminApproveCentralOrder: (params: {
+    orderId: string;
+    items?: CentralOrderItem[];
+    actor?: string;
+    assignOfficialOrderNumber?: boolean;
+  }) => Promise<{ success: boolean; order?: CentralOrder; error?: string }>;
+  adminDispatchCentralOrder: (params: {
+    orderId: string;
+    roleLock: 'main_admin';
+    staffName: string;
+    counterId?: string;
+    transporterName?: string;
+    trackingNumber?: string;
+  }) => Promise<{ success: boolean; order?: CentralOrder; error?: string }>;
+  markOrderDigitalBillSeen: (orderId: string) => Promise<void>;
+  saveTradeInquiry: (params: {
+    businessName: string;
+    contactName: string;
+    phone: string;
+    email?: string;
+    city: string;
+    message: string;
+  }) => Promise<{ success: boolean; inquiry?: TradeInquiryRecord; error?: string }>;
 }
 
 const ClothingWholesaleContext = createContext<ClothingWholesaleContextType | null>(null);
@@ -214,7 +496,21 @@ async function hashPin(pin: string): Promise<string> {
 export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isOnline = useOnlineStatus();
   const [isDbReady, setIsDbReady] = useState(false);
+  const [isAdminDataLoaded, setIsAdminDataLoaded] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const adminLoadPromiseRef = useRef<Promise<void> | null>(null);
+  const pendingSelfMutationsRef = useRef<number>(0);
+
+  const runScopedMutation = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
+    pendingSelfMutationsRef.current += 1;
+    try {
+      return await fn();
+    } finally {
+      window.setTimeout(() => {
+        pendingSelfMutationsRef.current = Math.max(0, pendingSelfMutationsRef.current - 1);
+      }, 60);
+    }
+  }, []);
 
   const [products, setProducts] = useState<ClothingProduct[]>([]);
   const [sales, setSales] = useState<CashSale[]>([]);
@@ -227,74 +523,196 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   const [expenses, setExpenses] = useState<WholesaleExpense[]>([]);
   const [categories, setCategories] = useState<WholesaleCategory[]>([]);
   const [serialUsers, setSerialUsers] = useState<SerialUserAccount[]>([]);
+  const [serialCounters, setSerialCounters] = useState<SerialCounterRecord[]>([]);
   const [centralOrders, setCentralOrders] = useState<CentralOrder[]>([]);
   const [billingCounters, setBillingCounters] = useState<BillingCounter[]>([]);
-  const [settings, setSettings] = useState<AppSettings>({
-    id: 'main',
-    businessName: 'My Wholesale Business',
-    tradingName: 'Himalayan Garment Wholesale',
-    panVatNumber: '601234567',
-    address: 'New Road Garment Hub, Kathmandu, Nepal',
-    phone: '+977-1-4220000',
-    email: 'sales@example.com',
-    currency: 'NPR',
-    currencySymbol: 'रू',
-    invoicePrefix: 'INV-2026-',
-    invoiceFooterNote: 'Thank you for your business. Wholesale goods sold in cash terms.',
-    taxEnabled: true,
-    defaultVatPercent: 13,
-    allowNegativeStock: false,
-    defaultLowStockThreshold: 15,
-    thermalPrinterWidth: '80mm',
-  });
+  const [accountingSettings, setAccountingSettings] = useState<AccountingSettings>(() =>
+    clothingDb.getDefaultAccountingSettings()
+  );
+  const [packageAllocations, setPackageAllocations] = useState<PackageAllocationRecord[]>([]);
+  const [matrixPlacements, setMatrixPlacements] = useState<MatrixPlacementNode[]>([]);
+  const [accountingCommissions, setAccountingCommissions] = useState<AccountingCommissionRecord[]>([]);
+  const [accountingSettlements, setAccountingSettlements] = useState<AccountingSettlementRecord[]>([]);
+  const [accountingAuditLogs, setAccountingAuditLogs] = useState<AccountingAuditLogRecord[]>([]);
+  const [matrixTrees, setMatrixTrees] = useState<MatrixTreeConfig[]>(() => [
+    clothingDb.getDefaultMatrixTreeConfig('main'),
+  ]);
+  const [matrixPlacementHistory, setMatrixPlacementHistory] = useState<MatrixPlacementHistoryRecord[]>([]);
+  const [commissionRuleConfig, setCommissionRuleConfig] = useState<CommissionRuleConfig>(() =>
+    clothingDb.getDefaultCommissionRuleConfig()
+  );
+  const [commissionConfigHistory, setCommissionConfigHistory] = useState<CommissionConfigHistoryRecord[]>([]);
+  const [businessRuleConfig, setBusinessRuleConfig] = useState<BusinessRuleConfig>(() =>
+    createDefaultBusinessRuleConfig()
+  );
+  const [businessRuleHistory, setBusinessRuleHistory] = useState<BusinessRuleHistoryRecord[]>([]);
+  const [binaryNodes, setBinaryNodes] = useState<BinaryTreeNode[]>([]);
+  const [binaryMatchLogs, setBinaryMatchLogs] = useState<BinaryMatchLogRecord[]>([]);
+  const [commissionAdjustments, setCommissionAdjustments] = useState<CommissionAdjustmentRecord[]>([]);
+  const [gpgMonthlyStates, setGpgMonthlyStates] = useState<GpgMonthlyStateRecord[]>([]);
+  const [tokenWallets, setTokenWallets] = useState<TokenWalletRecord[]>([]);
+  const [tokenVouchers, setTokenVouchers] = useState<TokenVoucherRecord[]>([]);
+  const [entitlementLedgers, setEntitlementLedgers] = useState<EntitlementLedgerRecord[]>([]);
+  const [tradeInquiries, setTradeInquiries] = useState<TradeInquiryRecord[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(() =>
+    isCleanTestModeEnabled()
+      ? getCleanTestAppSettings()
+      : {
+          id: 'main',
+          businessName: 'My Wholesale Business',
+          tradingName: 'Vanguard Wholesale',
+          panVatNumber: '601234567',
+          address: 'New Road Garment Hub, Kathmandu, Nepal',
+          phone: '+977-1-4220000',
+          email: 'sales@example.com',
+          currency: 'NPR',
+          currencySymbol: 'रू',
+          invoicePrefix: 'INV-2026-',
+          invoiceFooterNote: 'Thank you for your business. Wholesale goods sold in cash terms.',
+          taxEnabled: true,
+          defaultVatPercent: 13,
+          allowNegativeStock: false,
+          defaultLowStockThreshold: 15,
+          thermalPrinterWidth: '80mm',
+        }
+  );
 
+  // Never lock storefront on startup; Owner PIN lock applies strictly inside Admin Portal when requested
   const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
 
-  // Initialize IndexedDB and seed initial data if empty
+  // Phase 2: Load remaining admin/reporting stores on demand or right after storefront idle
+  const ensureAdminDataLoaded = useCallback(async () => {
+    if (adminLoadPromiseRef.current) {
+      return adminLoadPromiseRef.current;
+    }
+    const loader = (async () => {
+      try {
+        await clothingDb.seedAdditionalModulesIfEmpty();
+        const [
+          sls,
+          purs,
+          movs,
+          custs,
+          supps,
+          sPays,
+          cAdvs,
+          exps,
+          sUsers,
+          cOrders,
+          bCounters,
+          accSettings,
+          pkgAllocs,
+          mxPlacements,
+          accComms,
+          accSetts,
+          accAudits,
+          mxTrees,
+          mxHist,
+          commCfg,
+          commHist,
+          sCounters,
+          bRules,
+          bRuleHist,
+          bNodes,
+          bLogs,
+          cAdjs,
+          gpgStates,
+          tWallets,
+          tVouchers,
+          entLedgers,
+          inquiries,
+        ] = await Promise.all([
+          clothingDb.getAllSales(),
+          clothingDb.getAllPurchases(),
+          clothingDb.getAllStockMovements(),
+          clothingDb.getAllCustomers(),
+          clothingDb.getAllSuppliers(),
+          clothingDb.getAllSupplierPayments(),
+          clothingDb.getAllCustomerAdvances(),
+          clothingDb.getAllExpenses(),
+          clothingDb.getAllSerialUsers(),
+          clothingDb.getAllCentralOrders(),
+          clothingDb.getAllBillingCounters(),
+          clothingDb.getAccountingSettings(),
+          clothingDb.getAllPackageAllocations(),
+          clothingDb.getAllMatrixPlacements(),
+          clothingDb.getAllAccountingCommissions(),
+          clothingDb.getAllAccountingSettlements(),
+          clothingDb.getAllAccountingAuditLogs(),
+          clothingDb.getAllMatrixTrees(),
+          clothingDb.getAllMatrixPlacementHistory(),
+          clothingDb.getCommissionRuleConfig(),
+          clothingDb.getCommissionConfigHistory(),
+          clothingDb.getAllSerialCounters(),
+          clothingDb.getBusinessRuleConfig(),
+          clothingDb.getBusinessRuleHistory(),
+          clothingDb.getAllBinaryNodes(),
+          clothingDb.getAllBinaryMatchLogs(),
+          clothingDb.getAllCommissionAdjustments(),
+          clothingDb.getAllGpgMonthlyStates(),
+          clothingDb.getAllTokenWallets(),
+          clothingDb.getAllTokenVouchers(),
+          clothingDb.getAllEntitlementLedgers(),
+          clothingDb.getAllTradeInquiries(),
+        ]);
+
+        setSales(sls);
+        setPurchases(purs);
+        setStockMovements(movs);
+        setCustomers(custs);
+        setSuppliers(supps);
+        setSupplierPayments(sPays);
+        setCustomerAdvances(cAdvs);
+        setExpenses(exps);
+        setSerialUsers(sUsers);
+        setSerialCounters(sCounters);
+        setCentralOrders(cOrders);
+        setBillingCounters(bCounters);
+        setAccountingSettings(accSettings);
+        setPackageAllocations(pkgAllocs);
+        setMatrixPlacements(mxPlacements);
+        setAccountingCommissions(accComms);
+        setAccountingSettlements(accSetts);
+        setAccountingAuditLogs(accAudits);
+        setMatrixTrees(mxTrees);
+        setMatrixPlacementHistory(mxHist);
+        setCommissionRuleConfig(commCfg);
+        setCommissionConfigHistory(commHist);
+        setBusinessRuleConfig(bRules);
+        setBusinessRuleHistory(bRuleHist);
+        setBinaryNodes(bNodes);
+        setBinaryMatchLogs(bLogs);
+        setCommissionAdjustments(cAdjs);
+        setGpgMonthlyStates(gpgStates);
+        setTokenWallets(tWallets);
+        setTokenVouchers(tVouchers);
+        setEntitlementLedgers(entLedgers);
+        setTradeInquiries(inquiries);
+        setIsAdminDataLoaded(true);
+      } catch (err) {
+        console.error('Deferred admin data load failed:', err);
+      } finally {
+        adminLoadPromiseRef.current = null;
+      }
+    })();
+    adminLoadPromiseRef.current = loader;
+    return loader;
+  }, []);
+
+  // Phase 1 Fast Boot: Load only storefront-critical collections so Store Portal opens rapidly on mobile
   const initDatabase = useCallback(async () => {
     try {
-      // 1. Seed initial clothing products & additional modules if DB is brand new
       await clothingDb.seedInitialDataIfEmpty(INITIAL_CLOTHING_PRODUCTS);
-      await clothingDb.seedAdditionalModulesIfEmpty();
 
-      // 2. Load all records from IndexedDB
-      const [prods, sls, purs, movs, stgs, custs, supps, sPays, cAdvs, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
+      const [prods, stgs, cats] = await Promise.all([
         clothingDb.getAllProducts(),
-        clothingDb.getAllSales(),
-        clothingDb.getAllPurchases(),
-        clothingDb.getAllStockMovements(),
         clothingDb.getSettings(),
-        clothingDb.getAllCustomers(),
-        clothingDb.getAllSuppliers(),
-        clothingDb.getAllSupplierPayments(),
-        clothingDb.getAllCustomerAdvances(),
-        clothingDb.getAllExpenses(),
         clothingDb.getAllCategories(),
-        clothingDb.getAllSerialUsers(),
-        clothingDb.getAllCentralOrders(),
-        clothingDb.getAllBillingCounters(),
       ]);
 
       setProducts(prods);
-      setSales(sls);
-      setPurchases(purs);
-      setStockMovements(movs);
       setSettings(stgs);
-      setCustomers(custs);
-      setSuppliers(supps);
-      setSupplierPayments(sPays);
-      setCustomerAdvances(cAdvs);
-      setExpenses(exps);
       setCategories(cats);
-      setSerialUsers(sUsers);
-      setCentralOrders(cOrders);
-      setBillingCounters(bCounters);
-
-      // If owner PIN is enabled, default to locked on load
-      if (stgs.ownerPinHash) {
-        setIsAppLocked(true);
-      }
-
       setIsDbReady(true);
     } catch (err: any) {
       console.error('IndexedDB initialization failed:', err);
@@ -305,7 +723,43 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
 
   const refreshAllData = useCallback(async () => {
     try {
-      const [prods, sls, purs, movs, stgs, custs, supps, sPays, cAdvs, exps, cats, sUsers, cOrders, bCounters] = await Promise.all([
+      const [
+        prods,
+        sls,
+        purs,
+        movs,
+        stgs,
+        custs,
+        supps,
+        sPays,
+        cAdvs,
+        exps,
+        cats,
+        sUsers,
+        cOrders,
+        bCounters,
+        accSettings,
+        pkgAllocs,
+        mxPlacements,
+        accComms,
+        accSetts,
+        accAudits,
+        mxTrees,
+        mxHist,
+        commCfg,
+        commHist,
+        sCounters,
+        bRules,
+        bRuleHist,
+        bNodes,
+        bLogs,
+        cAdjs,
+        gpgStates,
+        tWallets,
+        tVouchers,
+        entLedgers,
+        inquiries,
+      ] = await Promise.all([
         clothingDb.getAllProducts(),
         clothingDb.getAllSales(),
         clothingDb.getAllPurchases(),
@@ -320,6 +774,27 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
         clothingDb.getAllSerialUsers(),
         clothingDb.getAllCentralOrders(),
         clothingDb.getAllBillingCounters(),
+        clothingDb.getAccountingSettings(),
+        clothingDb.getAllPackageAllocations(),
+        clothingDb.getAllMatrixPlacements(),
+        clothingDb.getAllAccountingCommissions(),
+        clothingDb.getAllAccountingSettlements(),
+        clothingDb.getAllAccountingAuditLogs(),
+        clothingDb.getAllMatrixTrees(),
+        clothingDb.getAllMatrixPlacementHistory(),
+        clothingDb.getCommissionRuleConfig(),
+        clothingDb.getCommissionConfigHistory(),
+        clothingDb.getAllSerialCounters(),
+        clothingDb.getBusinessRuleConfig(),
+        clothingDb.getBusinessRuleHistory(),
+        clothingDb.getAllBinaryNodes(),
+        clothingDb.getAllBinaryMatchLogs(),
+        clothingDb.getAllCommissionAdjustments(),
+        clothingDb.getAllGpgMonthlyStates(),
+        clothingDb.getAllTokenWallets(),
+        clothingDb.getAllTokenVouchers(),
+        clothingDb.getAllEntitlementLedgers(),
+        clothingDb.getAllTradeInquiries(),
       ]);
       setProducts(prods);
       setSales(sls);
@@ -333,18 +808,256 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       setExpenses(exps);
       setCategories(cats);
       setSerialUsers(sUsers);
+      setSerialCounters(sCounters);
       setCentralOrders(cOrders);
       setBillingCounters(bCounters);
+      setAccountingSettings(accSettings);
+      setPackageAllocations(pkgAllocs);
+      setMatrixPlacements(mxPlacements);
+      setAccountingCommissions(accComms);
+      setAccountingSettlements(accSetts);
+      setAccountingAuditLogs(accAudits);
+      setMatrixTrees(mxTrees);
+      setMatrixPlacementHistory(mxHist);
+      setCommissionRuleConfig(commCfg);
+      setCommissionConfigHistory(commHist);
+      setBusinessRuleConfig(bRules);
+      setBusinessRuleHistory(bRuleHist);
+      setBinaryNodes(bNodes);
+      setBinaryMatchLogs(bLogs);
+      setCommissionAdjustments(cAdjs);
+      setGpgMonthlyStates(gpgStates);
+      setTokenWallets(tWallets);
+      setTokenVouchers(tVouchers);
+      setEntitlementLedgers(entLedgers);
+      setTradeInquiries(inquiries);
+      setIsAdminDataLoaded(true);
     } catch (err) {
       console.error('Failed to refresh data from IndexedDB:', err);
     }
   }, []);
 
+  const refreshScopedEntity = useCallback(
+    async (entity?: string) => {
+      try {
+        switch (entity) {
+          case 'products': {
+            setProducts(await clothingDb.getAllProducts());
+            break;
+          }
+          case 'inventory': {
+            const [prods, movs] = await Promise.all([
+              clothingDb.getAllProducts(),
+              clothingDb.getAllStockMovements(),
+            ]);
+            setProducts(prods);
+            setStockMovements(movs);
+            break;
+          }
+          case 'settings': {
+            setSettings(await clothingDb.getSettings());
+            break;
+          }
+          case 'customers':
+          case 'serialUsers': {
+            const [custs, sUsers, sCounters] = await Promise.all([
+              clothingDb.getAllCustomers(),
+              clothingDb.getAllSerialUsers(),
+              clothingDb.getAllSerialCounters(),
+            ]);
+            setCustomers(custs);
+            setSerialUsers(sUsers);
+            setSerialCounters(sCounters);
+            break;
+          }
+          case 'centralOrders': {
+            setCentralOrders(await clothingDb.getAllCentralOrders());
+            break;
+          }
+          case 'purchases': {
+            const [prods, purs, movs, supps] = await Promise.all([
+              clothingDb.getAllProducts(),
+              clothingDb.getAllPurchases(),
+              clothingDb.getAllStockMovements(),
+              clothingDb.getAllSuppliers(),
+            ]);
+            setProducts(prods);
+            setPurchases(purs);
+            setStockMovements(movs);
+            setSuppliers(supps);
+            break;
+          }
+          case 'sales': {
+            const [prods, sls, movs, cOrders, custs] = await Promise.all([
+              clothingDb.getAllProducts(),
+              clothingDb.getAllSales(),
+              clothingDb.getAllStockMovements(),
+              clothingDb.getAllCentralOrders(),
+              clothingDb.getAllCustomers(),
+            ]);
+            setProducts(prods);
+            setSales(sls);
+            setStockMovements(movs);
+            setCentralOrders(cOrders);
+            setCustomers(custs);
+            break;
+          }
+          case 'supplierPayments':
+          case 'suppliers': {
+            const [supps, sPays] = await Promise.all([
+              clothingDb.getAllSuppliers(),
+              clothingDb.getAllSupplierPayments(),
+            ]);
+            setSuppliers(supps);
+            setSupplierPayments(sPays);
+            break;
+          }
+          case 'customerAdvances': {
+            const [cAdvs, custs, sls] = await Promise.all([
+              clothingDb.getAllCustomerAdvances(),
+              clothingDb.getAllCustomers(),
+              clothingDb.getAllSales(),
+            ]);
+            setCustomerAdvances(cAdvs);
+            setCustomers(custs);
+            setSales(sls);
+            break;
+          }
+          case 'businessRules': {
+            const [bRules, bHist] = await Promise.all([
+              clothingDb.getBusinessRuleConfig(),
+              clothingDb.getBusinessRuleHistory(),
+            ]);
+            setBusinessRuleConfig(bRules);
+            setBusinessRuleHistory(bHist);
+            break;
+          }
+          case 'binaryNodes': {
+            const [bNodes, bLogs] = await Promise.all([
+              clothingDb.getAllBinaryNodes(),
+              clothingDb.getAllBinaryMatchLogs(),
+            ]);
+            setBinaryNodes(bNodes);
+            setBinaryMatchLogs(bLogs);
+            break;
+          }
+          case 'gpgMonthlyStates': {
+            setGpgMonthlyStates(await clothingDb.getAllGpgMonthlyStates());
+            break;
+          }
+          case 'tokenWallets':
+          case 'tokenVouchers': {
+            const [tWallets, tVouchers] = await Promise.all([
+              clothingDb.getAllTokenWallets(),
+              clothingDb.getAllTokenVouchers(),
+            ]);
+            setTokenWallets(tWallets);
+            setTokenVouchers(tVouchers);
+            break;
+          }
+          case 'entitlementLedgers': {
+            setEntitlementLedgers(await clothingDb.getAllEntitlementLedgers());
+            break;
+          }
+          case 'tradeInquiries': {
+            setTradeInquiries(await clothingDb.getAllTradeInquiries());
+            break;
+          }
+          case 'packageAllocations':
+          case 'accountingCommissions':
+          case 'accounting': {
+            const [
+              accSettings,
+              pkgAllocs,
+              mxPlacements,
+              accComms,
+              accSetts,
+              accAudits,
+              exps,
+              custs,
+              sUsers,
+              mxTrees,
+              mxHist,
+              commCfg,
+              commHist,
+              sCounters,
+              bRules,
+              bHist,
+              bNodes,
+              bLogs,
+              cAdjs,
+              gpgStates,
+              tWallets,
+              tVouchers,
+              entLedgers,
+            ] = await Promise.all([
+              clothingDb.getAccountingSettings(),
+              clothingDb.getAllPackageAllocations(),
+              clothingDb.getAllMatrixPlacements(),
+              clothingDb.getAllAccountingCommissions(),
+              clothingDb.getAllAccountingSettlements(),
+              clothingDb.getAllAccountingAuditLogs(),
+              clothingDb.getAllExpenses(),
+              clothingDb.getAllCustomers(),
+              clothingDb.getAllSerialUsers(),
+              clothingDb.getAllMatrixTrees(),
+              clothingDb.getAllMatrixPlacementHistory(),
+              clothingDb.getCommissionRuleConfig(),
+              clothingDb.getCommissionConfigHistory(),
+              clothingDb.getAllSerialCounters(),
+              clothingDb.getBusinessRuleConfig(),
+              clothingDb.getBusinessRuleHistory(),
+              clothingDb.getAllBinaryNodes(),
+              clothingDb.getAllBinaryMatchLogs(),
+              clothingDb.getAllCommissionAdjustments(),
+              clothingDb.getAllGpgMonthlyStates(),
+              clothingDb.getAllTokenWallets(),
+              clothingDb.getAllTokenVouchers(),
+              clothingDb.getAllEntitlementLedgers(),
+            ]);
+            setAccountingSettings(accSettings);
+            setPackageAllocations(pkgAllocs);
+            setMatrixPlacements(mxPlacements);
+            setAccountingCommissions(accComms);
+            setAccountingSettlements(accSetts);
+            setAccountingAuditLogs(accAudits);
+            setExpenses(exps);
+            setCustomers(custs);
+            setSerialUsers(sUsers);
+            setSerialCounters(sCounters);
+            setMatrixTrees(mxTrees);
+            setMatrixPlacementHistory(mxHist);
+            setCommissionRuleConfig(commCfg);
+            setCommissionConfigHistory(commHist);
+            setBusinessRuleConfig(bRules);
+            setBusinessRuleHistory(bHist);
+            setBinaryNodes(bNodes);
+            setBinaryMatchLogs(bLogs);
+            setCommissionAdjustments(cAdjs);
+            setGpgMonthlyStates(gpgStates);
+            setTokenWallets(tWallets);
+            setTokenVouchers(tVouchers);
+            setEntitlementLedgers(entLedgers);
+            break;
+          }
+          default: {
+            await refreshAllData();
+          }
+        }
+      } catch (err) {
+        console.error('Failed scoped IndexedDB refresh:', err);
+      }
+    },
+    [refreshAllData]
+  );
+
   useEffect(() => {
     initDatabase();
 
-    const handleDbUpdated = () => {
-      refreshAllData();
+    const handleDbUpdated = (ev: Event) => {
+      if (pendingSelfMutationsRef.current > 0) return;
+      const entity = (ev as CustomEvent)?.detail?.entity;
+      refreshScopedEntity(entity);
     };
     window.addEventListener('clothing_db_updated', handleDbUpdated);
 
@@ -352,31 +1065,25 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     try {
       if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
         bc = new BroadcastChannel('clothing_db_channel');
-        bc.onmessage = () => {
-          refreshAllData();
+        bc.onmessage = (msg) => {
+          refreshScopedEntity(msg?.data?.entity);
         };
       }
     } catch {
       // BroadcastChannel unavailable
     }
 
-    // Live Heartbeat auto-sync every 3 seconds for instant Admin Dashboard & Storefront updates
-    const syncInterval = setInterval(() => {
-      refreshAllData();
-    }, 3000);
-
     return () => {
       window.removeEventListener('clothing_db_updated', handleDbUpdated);
       bc?.close();
-      clearInterval(syncInterval);
     };
-  }, [initDatabase, refreshAllData]);
+  }, [initDatabase, refreshScopedEntity]);
 
   // Products
   const saveProduct = async (product: ClothingProduct) => {
     try {
-      await clothingDb.saveProduct(product);
-      await refreshAllData();
+      await runScopedMutation(() => clothingDb.saveProduct(product));
+      await refreshScopedEntity('products');
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to save product' };
@@ -385,8 +1092,8 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
 
   const deleteProduct = async (id: string) => {
     try {
-      await clothingDb.deleteProduct(id);
-      await refreshAllData();
+      await runScopedMutation(() => clothingDb.deleteProduct(id));
+      await refreshScopedEntity('products');
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to delete product' };
@@ -401,36 +1108,40 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     type: 'adjustment' | 'damaged' | 'purchase_return',
     reason: string
   ) => {
-    const res = await clothingDb.recordStockAdjustment(productId, variantId, delta, type, reason);
+    const res = await runScopedMutation(() =>
+      clothingDb.recordStockAdjustment(productId, variantId, delta, type, reason)
+    );
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('inventory');
     }
     return res;
   };
 
   // Purchases
   const recordPurchase = async (purchase: Omit<PurchaseRecord, 'id' | 'createdAt'>) => {
-    const res = await clothingDb.recordPurchase(purchase);
+    const res = await runScopedMutation(() => clothingDb.recordPurchase(purchase));
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('purchases');
     }
     return res;
   };
 
   // Cash POS Sales
   const processCashSale = async (saleData: Omit<CashSale, 'id' | 'timestamp' | 'status'>) => {
-    const res = await clothingDb.processCashSale(saleData, settings.allowNegativeStock);
+    const res = await runScopedMutation(() =>
+      clothingDb.processCashSale(saleData, settings.allowNegativeStock)
+    );
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('sales');
     }
     return res;
   };
 
   // Refund / Reversal
   const reverseSale = async (saleId: string, reason: string) => {
-    const res = await clothingDb.reverseSale(saleId, reason);
+    const res = await runScopedMutation(() => clothingDb.reverseSale(saleId, reason));
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('sales');
     }
     return res;
   };
@@ -446,9 +1157,9 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
       staffName?: string;
     }
   ) => {
-    const res = await clothingDb.recordBillPayment(saleId, paymentData);
+    const res = await runScopedMutation(() => clothingDb.recordBillPayment(saleId, paymentData));
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('sales');
     }
     return res;
   };
@@ -684,18 +1395,20 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     approvalStatus?: 'approved' | 'pending' | 'rejected';
   }) => {
     const result = await clothingDb.createCustomerWithSerial(data);
-    const [updatedCusts, updatedUsers] = await Promise.all([
+    const [updatedCusts, updatedUsers, updatedCounters] = await Promise.all([
       clothingDb.getAllCustomers(),
       clothingDb.getAllSerialUsers(),
+      clothingDb.getAllSerialCounters(),
     ]);
     setCustomers(updatedCusts);
     setSerialUsers(updatedUsers);
+    setSerialCounters(updatedCounters);
     return result;
   };
 
   const setCustomerAccessStatus = async (
     customerId: string,
-    status: 'active' | 'inactive' | 'suspended',
+    status: AccountStatus,
     approvalStatus?: 'approved' | 'pending' | 'rejected'
   ) => {
     await clothingDb.setCustomerAccessStatus(customerId, status, approvalStatus);
@@ -759,6 +1472,30 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     return res;
   };
 
+  const deactivateCustomerAction = async (customerId: string, reason?: string) => {
+    const res = await runScopedMutation(() => clothingDb.deactivateCustomer(customerId, reason));
+    if (res.success) {
+      await refreshScopedEntity('customers');
+    }
+    return res;
+  };
+
+  const requestCustomerReactivationAction = async (customerId: string, reason: string) => {
+    const res = await runScopedMutation(() => clothingDb.requestCustomerReactivation(customerId, reason));
+    if (res.success) {
+      await refreshScopedEntity('customers');
+    }
+    return res;
+  };
+
+  const approveCustomerReactivationAction = async (customerId: string, actor = 'Admin') => {
+    const res = await runScopedMutation(() => clothingDb.approveCustomerReactivation(customerId, actor));
+    if (res.success) {
+      await refreshScopedEntity('customers');
+    }
+    return res;
+  };
+
   const archiveCustomer = async (customerId: string) => {
     const res = await clothingDb.archiveCustomer(customerId);
     if (res.success) {
@@ -817,9 +1554,11 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     orderId: string,
     billingDetails: { staffName: string; counterId: string; gstPercent?: number }
   ) => {
-    const res = await clothingDb.atomicBillCentralOrder(orderId, billingDetails);
+    const res = await runScopedMutation(() =>
+      clothingDb.atomicBillCentralOrder(orderId, billingDetails)
+    );
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('sales');
     }
     return res;
   };
@@ -830,9 +1569,11 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     staffName: string,
     counterId?: string
   ) => {
-    const res = await clothingDb.atomicReverseCentralOrder(orderId, reason, staffName, counterId);
+    const res = await runScopedMutation(() =>
+      clothingDb.atomicReverseCentralOrder(orderId, reason, staffName, counterId)
+    );
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('sales');
     }
     return res;
   };
@@ -916,9 +1657,9 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   const recordSupplierPayment = async (
     payment: Omit<SupplierPaymentRecord, 'id' | 'createdAt'>
   ) => {
-    const res = await clothingDb.recordSupplierPayment(payment);
+    const res = await runScopedMutation(() => clothingDb.recordSupplierPayment(payment));
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('supplierPayments');
     }
     return res;
   };
@@ -927,9 +1668,9 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   const recordCustomerAdvance = async (
     advance: Omit<CustomerAdvanceRecord, 'id' | 'createdAt' | 'status' | 'allocatedAmount' | 'remainingAmount' | 'allocatedInvoices'>
   ) => {
-    const res = await clothingDb.recordCustomerAdvance(advance);
+    const res = await runScopedMutation(() => clothingDb.recordCustomerAdvance(advance));
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('customerAdvances');
     }
     return res;
   };
@@ -941,9 +1682,11 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
   ) => {
     const matchedSale = sales.find((s) => s.invoiceNumber === invoiceNumber);
     const invoiceId = matchedSale ? matchedSale.id : invoiceNumber;
-    const res = await clothingDb.allocateCustomerAdvance(advanceId, invoiceId, invoiceNumber, amountToAllocate);
+    const res = await runScopedMutation(() =>
+      clothingDb.allocateCustomerAdvance(advanceId, invoiceId, invoiceNumber, amountToAllocate)
+    );
     if (res.success) {
-      await refreshAllData();
+      await refreshScopedEntity('customerAdvances');
     }
     return res;
   };
@@ -1046,76 +1789,562 @@ export const ClothingWholesaleProvider: React.FC<{ children: React.ReactNode }> 
     };
   }, [products, sales, expenses, suppliers, customerAdvances, settings.defaultLowStockThreshold]);
 
-  return (
-    <ClothingWholesaleContext.Provider
-      value={{
-        isOnline,
-        isDbReady,
-        dbError,
-        products,
-        sales,
-        purchases,
-        stockMovements,
-        customers,
-        suppliers,
-        supplierPayments,
-        customerAdvances,
+  // Accounting Module computed metrics & member payables (from real IndexedDB collections)
+  const accountingSummary = useMemo(
+    () =>
+      computeAccountingSummary({
+        allocations: packageAllocations,
+        commissions: accountingCommissions,
+        settlements: accountingSettlements,
         expenses,
-        categories,
-        serialUsers,
-        centralOrders,
-        billingCounters,
-        settings,
-        metrics,
-        refreshAllData,
-        saveProduct,
-        deleteProduct,
-        adjustVariantStock,
-        recordPurchase,
-        processCashSale,
-        reverseSale,
-        recordBillPayment,
-        saveCustomer,
-        deleteCustomer,
-        createCustomerWithSerial,
-        setCustomerAccessStatus,
-        approveCustomer,
-        rejectCustomer,
-        suspendCustomer,
-        reactivateCustomer,
-        archiveCustomer,
-        unarchiveCustomer,
-        detectBackupCollisions,
-        consolidateDesignatedPosCounter,
-        updateCbfAmounts,
-        getCbfAmounts,
-        saveCentralOrder,
-        atomicBillCentralOrder,
-        atomicReverseCentralOrder,
-        saveBillingCounter,
-        saveSupplier,
-        deleteSupplier,
-        recordSupplierPayment,
-        recordCustomerAdvance,
-        allocateCustomerAdvance,
-        saveExpense,
-        deleteExpense,
-        saveCategory,
-        deleteCategory,
-        updateSettings,
-        isAppLocked,
-        lockApp: () => setIsAppLocked(true),
-        unlockWithPin,
-        setOwnerPin,
-        removeOwnerPin,
-        exportJsonBackup,
-        validateBackupData,
-        restoreJsonBackup,
-        exportProductsCsv,
-        exportSalesCsv,
-        exportInventoryCsv,
-      }}
-    >
+        customers,
+      }),
+    [packageAllocations, accountingCommissions, accountingSettlements, expenses, customers]
+  );
+
+  // Accounting Module transactional wrappers
+  const saveAccountingSettingsAction = async (
+    nextSettings: Omit<AccountingSettings, 'id' | 'updatedAt'>,
+    actor = 'Admin'
+  ) => {
+    const res = await runScopedMutation(() => clothingDb.saveAccountingSettings(nextSettings, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const placeMemberInMatrixAction = async (
+    customerId: string,
+    sponsorCustomerId?: string | null,
+    actor = 'Admin'
+  ) => {
+    const res = await runScopedMutation(() => clothingDb.placeMemberInMatrix(customerId, sponsorCustomerId, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const recordPackageAllocationAction = async (params: {
+    customerId: string;
+    sourceType: 'cash_sale' | 'central_order' | 'direct_c_package';
+    saleId?: string;
+    invoiceNumber?: string;
+    orderId?: string;
+    orderNumber?: string;
+    sourceKey?: string;
+    notes?: string;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.recordPackageAllocation(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const issueRapidMoneyAction = async (customerId: string, packageAllocationId: string, actor = 'Admin') => {
+    const res = await runScopedMutation(() => clothingDb.issueRapidMoney(customerId, packageAllocationId, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const distributeMatrixCommissionAction = async (
+    packageAllocationId: string,
+    actor = 'Admin',
+    options?: { treeId?: string; transactionDate?: string }
+  ) => {
+    const res = await runScopedMutation(() =>
+      clothingDb.distributeMatrixCommission(packageAllocationId, actor, options)
+    );
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const recordAccountingSettlementAction = async (params: {
+    targetType: AccountingSettlementTarget;
+    customerId?: string;
+    amount: number;
+    paymentMethod: 'bank_transfer' | 'cash' | 'fonepay_qr' | 'cheque' | 'tax_challan';
+    referenceNumber: string;
+    notes?: string;
+    idempotencyKey?: string;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.recordAccountingSettlement(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const saveMatrixTreeConfigAction = async (
+    config: Omit<MatrixTreeConfig, 'createdAt' | 'updatedAt'> & { createdAt?: string },
+    actor = 'Admin'
+  ) => {
+    const res = await runScopedMutation(() => clothingDb.saveMatrixTreeConfig(config, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const placeMemberInMatrixAdvancedAction = async (params: {
+    treeId?: string;
+    customerId: string;
+    sponsorCustomerId?: string | null;
+    parentCustomerId?: string | null;
+    positionIndex?: number | null;
+    placementMode?: 'manual' | 'automatic_bfs';
+    isTreeHead?: boolean;
+    actor?: string;
+    reason?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.placeMemberInMatrixAdvanced(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const moveMemberPlacementAction = async (params: {
+    treeId?: string;
+    customerId: string;
+    newParentCustomerId: string | null;
+    newPositionIndex: number;
+    newSponsorCustomerId?: string | null;
+    reason: string;
+    actor: string;
+    authorizationConfirmed: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.moveMemberPlacement(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const createMemberAndPlaceInTreeAction = async (params: {
+    name: string;
+    category: CustomerCategory;
+    businessName?: string;
+    phone?: string;
+    city?: string;
+    address?: string;
+    notes?: string;
+    treeId?: string;
+    sponsorCustomerId?: string | null;
+    parentCustomerId?: string | null;
+    positionIndex?: number | null;
+    placementMode?: 'manual' | 'automatic_bfs';
+    isTreeHead?: boolean;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.createMemberAndPlaceInTree(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const saveCommissionRuleConfigAction = async (params: {
+    config: Omit<CommissionRuleConfig, 'id' | 'version' | 'updatedAt' | 'updatedBy'>;
+    effectiveDate: string;
+    reason: string;
+    actor?: string;
+    acknowledgePoolOverflow?: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.saveCommissionRuleConfig(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const reassignTreeHeadAction = async (params: {
+    treeId?: string;
+    newHeadCustomerId: string;
+    reason: string;
+    actor?: string;
+    authorizationConfirmed: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.reassignTreeHead(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  // V8 Actions
+  const saveBusinessRuleConfigAction = async (params: {
+    config: BusinessRuleConfig;
+    actor?: string;
+    changeNotes?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.saveBusinessRuleConfig(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const recordPackageAllocationForPackageAction = async (params: {
+    customerId: string;
+    packageType: CustomerCategory;
+    sourceType: 'cash_sale' | 'central_order' | 'direct_c_package' | 'package_upgrade';
+    sourceKey?: string;
+    saleId?: string;
+    invoiceNumber?: string;
+    orderId?: string;
+    orderNumber?: string;
+    upgradeFromCategory?: CustomerCategory;
+    upgradeDeltaOnly?: boolean;
+    notes?: string;
+    actor?: string;
+    autoMatchBinary?: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.recordPackageAllocationForPackage(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const recalculateCustomerCRankAction = async (customerId: string) => {
+    const res = await runScopedMutation(() => clothingDb.recalculateCustomerCRank(customerId));
+    await refreshScopedEntity('customers');
+    return res;
+  };
+
+  const placeMemberInBinaryTreeAction = async (params: {
+    customerId: string;
+    parentNodeId: string | null;
+    side: 'ROOT' | 'L' | 'R';
+    sponsorCustomerId?: string | null;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.placeMemberInBinaryTree(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const runBinaryMatchingForPackageAction = async (packageAllocationId: string, actor = 'Admin') => {
+    const res = await runScopedMutation(() => clothingDb.runBinaryMatchingForPackage(packageAllocationId, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const approveCommissionRecordsAction = async (commissionIds: string[], actor = 'Admin') => {
+    const res = await runScopedMutation(() => clothingDb.approveCommissionRecords(commissionIds, actor));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const releaseMonthlyCommissionsAction = async (params: {
+    customerId?: string;
+    actor?: string;
+    issueTokens?: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.releaseMonthlyCommissions(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const recordCommissionAdjustmentAction = async (params: {
+    customerId: string;
+    adjustmentType: 'credit' | 'debit';
+    amount: number;
+    reason: string;
+    walletStageTarget?: 'pending' | 'approved' | 'released';
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.recordCommissionAdjustment(params));
+    if (res.success) await refreshScopedEntity('accounting');
+    return res;
+  };
+
+  const getOrInitGpgStateAction = async (customerId: string, monthKey?: string) => {
+    const res = await clothingDb.getOrInitGpgState(customerId, monthKey);
+    await refreshScopedEntity('gpgMonthlyStates');
+    return res;
+  };
+
+  const requestGpgNextMonthSwitchAction = async (
+    customerId: string,
+    nextMode: 'personal' | 'team',
+    currentMonthKey?: string
+  ) => {
+    const res = await runScopedMutation(() => clothingDb.requestGpgNextMonthSwitch(customerId, nextMode, currentMonthKey));
+    if (res.success) await refreshScopedEntity('gpgMonthlyStates');
+    return res;
+  };
+
+  const creditGpgQualificationVolumeAction = async (params: {
+    customerId: string;
+    volumeInr: number;
+    monthKey?: string;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.creditGpgQualificationVolume(params));
+    if (res.success) await refreshScopedEntity('gpgMonthlyStates');
+    return res;
+  };
+
+  const issueTokensToCustomerAction = async (params: {
+    customerId: string;
+    tokens: number;
+    reason?: string;
+    actor?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.issueTokensToCustomer(params));
+    if (res.success) await refreshScopedEntity('tokenWallets');
+    return res;
+  };
+
+  const createTokenCashCounterVoucherAction = async (params: { customerId: string; tokensRequested: number }) => {
+    const res = await runScopedMutation(() => clothingDb.createTokenCashCounterVoucher(params));
+    if (res.success) await refreshScopedEntity('tokenWallets');
+    return res;
+  };
+
+  const redeemTokenVoucherAtCashCounterAction = async (params: {
+    voucherCodeOrId: string;
+    staffName: string;
+    counterReference?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.redeemTokenVoucherAtCashCounter(params));
+    if (res.success) await refreshScopedEntity('tokenWallets');
+    return res;
+  };
+
+  const ensureCustomerEntitlementAction = async (customerId: string, packageType?: CustomerCategory) => {
+    const res = await clothingDb.ensureCustomerEntitlement(customerId, packageType);
+    await refreshScopedEntity('entitlementLedgers');
+    return res;
+  };
+
+  const submitPendingCentralOrderAction = async (
+    orderDraft: Omit<CentralOrder, 'orderNumber' | 'status'> & { orderNumber?: string }
+  ) => {
+    const res = await runScopedMutation(() => clothingDb.submitPendingCentralOrder(orderDraft));
+    if (res.success) await refreshScopedEntity('centralOrders');
+    return res;
+  };
+
+  const customerCancelPendingOrderAction = async (orderId: string, customerId: string, reason?: string) => {
+    const res = await runScopedMutation(() => clothingDb.customerCancelPendingOrder(orderId, customerId, reason));
+    if (res.success) await refreshScopedEntity('centralOrders');
+    return res;
+  };
+
+  const adminApproveCentralOrderAction = async (params: {
+    orderId: string;
+    items?: CentralOrderItem[];
+    actor?: string;
+    assignOfficialOrderNumber?: boolean;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.adminApproveCentralOrder(params));
+    if (res.success) {
+      await refreshScopedEntity('centralOrders');
+      await refreshScopedEntity('entitlementLedgers');
+    }
+    return res;
+  };
+
+  const adminDispatchCentralOrderAction = async (params: {
+    orderId: string;
+    roleLock: 'main_admin';
+    staffName: string;
+    counterId?: string;
+    transporterName?: string;
+    trackingNumber?: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.adminDispatchCentralOrder(params));
+    if (res.success) {
+      await refreshScopedEntity('sales');
+      await refreshScopedEntity('entitlementLedgers');
+    }
+    return res;
+  };
+
+  const markOrderDigitalBillSeenAction = async (orderId: string) => {
+    await runScopedMutation(() => clothingDb.markOrderDigitalBillSeen(orderId));
+    await refreshScopedEntity('centralOrders');
+  };
+
+  const saveTradeInquiryAction = async (params: {
+    businessName: string;
+    contactName: string;
+    phone: string;
+    email?: string;
+    city: string;
+    message: string;
+  }) => {
+    const res = await runScopedMutation(() => clothingDb.saveTradeInquiry(params));
+    if (res.success) await refreshScopedEntity('tradeInquiries');
+    return res;
+  };
+
+  const lockApp = useCallback(() => setIsAppLocked(true), []);
+
+  const contextValue = useMemo<ClothingWholesaleContextType>(
+    () => ({
+      isOnline,
+      isDbReady,
+      isAdminDataLoaded,
+      dbError,
+      products,
+      sales,
+      purchases,
+      stockMovements,
+      customers,
+      suppliers,
+      supplierPayments,
+      customerAdvances,
+      expenses,
+      categories,
+      serialUsers,
+      serialCounters,
+      centralOrders,
+      billingCounters,
+      settings,
+      metrics,
+      accountingSettings,
+      packageAllocations,
+      matrixPlacements,
+      accountingCommissions,
+      accountingSettlements,
+      accountingAuditLogs,
+      accountingMetrics: accountingSummary.metrics,
+      memberPayables: accountingSummary.memberPayables,
+      matrixTrees,
+      matrixPlacementHistory,
+      commissionRuleConfig,
+      commissionConfigHistory,
+      businessRuleConfig,
+      businessRuleHistory,
+      binaryNodes,
+      binaryMatchLogs,
+      commissionAdjustments,
+      gpgMonthlyStates,
+      tokenWallets,
+      tokenVouchers,
+      entitlementLedgers,
+      tradeInquiries,
+      refreshAllData,
+      ensureAdminDataLoaded,
+      saveProduct,
+      deleteProduct,
+      adjustVariantStock,
+      recordPurchase,
+      processCashSale,
+      reverseSale,
+      recordBillPayment,
+      saveCustomer,
+      deleteCustomer,
+      createCustomerWithSerial,
+      setCustomerAccessStatus,
+      approveCustomer,
+      rejectCustomer,
+      suspendCustomer,
+      reactivateCustomer,
+      deactivateCustomer: deactivateCustomerAction,
+      requestCustomerReactivation: requestCustomerReactivationAction,
+      approveCustomerReactivation: approveCustomerReactivationAction,
+      archiveCustomer,
+      unarchiveCustomer,
+      detectBackupCollisions,
+      consolidateDesignatedPosCounter,
+      updateCbfAmounts,
+      getCbfAmounts,
+      saveCentralOrder,
+      atomicBillCentralOrder,
+      atomicReverseCentralOrder,
+      saveBillingCounter,
+      saveSupplier,
+      deleteSupplier,
+      recordSupplierPayment,
+      recordCustomerAdvance,
+      allocateCustomerAdvance,
+      saveExpense,
+      deleteExpense,
+      saveCategory,
+      deleteCategory,
+      updateSettings,
+      isAppLocked,
+      lockApp,
+      unlockWithPin,
+      setOwnerPin,
+      removeOwnerPin,
+      exportJsonBackup,
+      validateBackupData,
+      restoreJsonBackup,
+      exportProductsCsv,
+      exportSalesCsv,
+      exportInventoryCsv,
+      saveAccountingSettings: saveAccountingSettingsAction,
+      placeMemberInMatrix: placeMemberInMatrixAction,
+      recordPackageAllocation: recordPackageAllocationAction,
+      issueRapidMoney: issueRapidMoneyAction,
+      distributeMatrixCommission: distributeMatrixCommissionAction,
+      recordAccountingSettlement: recordAccountingSettlementAction,
+      saveMatrixTreeConfig: saveMatrixTreeConfigAction,
+      placeMemberInMatrixAdvanced: placeMemberInMatrixAdvancedAction,
+      moveMemberPlacement: moveMemberPlacementAction,
+      createMemberAndPlaceInTree: createMemberAndPlaceInTreeAction,
+      saveCommissionRuleConfig: saveCommissionRuleConfigAction,
+      reassignTreeHead: reassignTreeHeadAction,
+      saveBusinessRuleConfig: saveBusinessRuleConfigAction,
+      recordPackageAllocationForPackage: recordPackageAllocationForPackageAction,
+      recalculateCustomerCRank: recalculateCustomerCRankAction,
+      placeMemberInBinaryTree: placeMemberInBinaryTreeAction,
+      runBinaryMatchingForPackage: runBinaryMatchingForPackageAction,
+      approveCommissionRecords: approveCommissionRecordsAction,
+      releaseMonthlyCommissions: releaseMonthlyCommissionsAction,
+      recordCommissionAdjustment: recordCommissionAdjustmentAction,
+      getOrInitGpgState: getOrInitGpgStateAction,
+      requestGpgNextMonthSwitch: requestGpgNextMonthSwitchAction,
+      creditGpgQualificationVolume: creditGpgQualificationVolumeAction,
+      issueTokensToCustomer: issueTokensToCustomerAction,
+      createTokenCashCounterVoucher: createTokenCashCounterVoucherAction,
+      redeemTokenVoucherAtCashCounter: redeemTokenVoucherAtCashCounterAction,
+      ensureCustomerEntitlement: ensureCustomerEntitlementAction,
+      submitPendingCentralOrder: submitPendingCentralOrderAction,
+      customerCancelPendingOrder: customerCancelPendingOrderAction,
+      adminApproveCentralOrder: adminApproveCentralOrderAction,
+      adminDispatchCentralOrder: adminDispatchCentralOrderAction,
+      markOrderDigitalBillSeen: markOrderDigitalBillSeenAction,
+      saveTradeInquiry: saveTradeInquiryAction,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      isOnline,
+      isDbReady,
+      isAdminDataLoaded,
+      dbError,
+      products,
+      sales,
+      purchases,
+      stockMovements,
+      customers,
+      suppliers,
+      supplierPayments,
+      customerAdvances,
+      expenses,
+      categories,
+      serialUsers,
+      serialCounters,
+      centralOrders,
+      billingCounters,
+      settings,
+      metrics,
+      accountingSettings,
+      packageAllocations,
+      matrixPlacements,
+      accountingCommissions,
+      accountingSettlements,
+      accountingAuditLogs,
+      accountingSummary,
+      matrixTrees,
+      matrixPlacementHistory,
+      commissionRuleConfig,
+      commissionConfigHistory,
+      businessRuleConfig,
+      businessRuleHistory,
+      binaryNodes,
+      binaryMatchLogs,
+      commissionAdjustments,
+      gpgMonthlyStates,
+      tokenWallets,
+      tokenVouchers,
+      entitlementLedgers,
+      tradeInquiries,
+      isAppLocked,
+      refreshAllData,
+      ensureAdminDataLoaded,
+      lockApp,
+    ]
+  );
+
+  return (
+    <ClothingWholesaleContext.Provider value={contextValue}>
       {children}
     </ClothingWholesaleContext.Provider>
   );

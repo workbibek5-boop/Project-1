@@ -10,10 +10,18 @@ import {
   clothingDb,
   BillingCounter,
   BACKUP_COLLECTIONS,
+  EXTENDED_BACKUP_COLLECTIONS,
+  ALL_BACKUP_COLLECTIONS,
   BackupValidationResult,
   RestoreBackupOptions,
 } from '../../db/indexedDb';
 import { formatNpr } from '../../i18n';
+import { safeStorage } from '../../utils/safeStorage';
+import {
+  ACCEPT_BRAND_IMAGE_ATTR,
+  readValidatedImageAsDataUrl,
+} from '../../utils/assetValidation';
+import { SafeFreshStartPanel } from './SafeFreshStartPanel';
 import {
   Settings,
   Building,
@@ -94,6 +102,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     exportJsonBackup,
     validateBackupData,
     restoreJsonBackup,
+    detectBackupCollisions,
     exportProductsCsv,
     exportSalesCsv,
     exportInventoryCsv,
@@ -114,6 +123,13 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
   const [restoreErrorMessage, setRestoreErrorMessage] = useState<string | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreSuccessMessage, setRestoreSuccessMessage] = useState<string | null>(null);
+  const [restoreCollisions, setRestoreCollisions] = useState<{
+    totalCollisions: number;
+    storeCollisions: Record<string, { count: number; collidingIds: string[] }>;
+  } | null>(null);
+  const [lastBackupDownloadIso, setLastBackupDownloadIso] = useState<string | null>(() => {
+    return safeStorage.getItem('LAST_BACKUP_DOWNLOAD_TIME') || settings.lastBackupDate || null;
+  });
 
   // Business & Branding form state
   const [businessForm, setBusinessForm] = useState({
@@ -138,15 +154,21 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     email: settings.email || '',
   });
 
-  // Store Appearance & Content
+  // Store Appearance, Branding & Assets
   const [storeAppearanceForm, setStoreAppearanceForm] = useState({
+    slogan: settings.slogan || 'Style. Quality. Elegance.',
+    companyLogoUrl: settings.companyLogoUrl || '',
     bannerImageUrl:
-      settings.bannerImageUrl ||
-      'https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=1600&q=80',
+      settings.bannerImageUrl || '/images/catalogue/eleva_showroom.jpg',
     announcementBanner:
       settings.storefrontSettings?.announcementBanner ||
-      'Direct Factory Wholesale Dispatch across Nepal & South Asia',
+      'Direct Factory Wholesale Dispatch across India (INR & GST)',
+    companyPhotos: settings.companyPhotos || [],
+    promotionalBanners: settings.promotionalBanners || [],
   });
+  const [assetUploadError, setAssetUploadError] = useState<string | null>(null);
+  const [newPhotoTitle, setNewPhotoTitle] = useState('');
+  const [newBannerTitle, setNewBannerTitle] = useState('');
 
   // Product Display & Catalogue
   const [productDisplayForm, setProductDisplayForm] = useState({
@@ -237,16 +259,64 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     showSuccessNotice('Business profile & manufacturing identities saved successfully!');
   };
 
+  const handleBrandingAssetUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: 'logo' | 'photo' | 'banner'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAssetUploadError(null);
+    const res = await readValidatedImageAsDataUrl(file, kind);
+    e.target.value = '';
+    if (!res.success || !res.dataUrl) {
+      setAssetUploadError(res.error || 'Invalid image file.');
+      return;
+    }
+    const now = new Date().toISOString();
+    if (kind === 'logo') {
+      setStoreAppearanceForm((prev) => ({ ...prev, companyLogoUrl: res.dataUrl! }));
+      showSuccessNotice('Logo validated and staged. Click "Save Branding & Assets" to apply.');
+    } else if (kind === 'photo') {
+      const title = newPhotoTitle.trim() || file.name.replace(/\.[^.]+$/, '');
+      setStoreAppearanceForm((prev) => ({
+        ...prev,
+        companyPhotos: [
+          ...prev.companyPhotos,
+          { id: `cph-${Date.now()}`, title, imageUrl: res.dataUrl!, uploadedAt: now },
+        ],
+      }));
+      setNewPhotoTitle('');
+      showSuccessNotice('Company photo staged. Click "Save Branding & Assets" to apply.');
+    } else {
+      const title = newBannerTitle.trim() || file.name.replace(/\.[^.]+$/, '');
+      setStoreAppearanceForm((prev) => ({
+        ...prev,
+        bannerImageUrl: res.dataUrl!,
+        promotionalBanners: [
+          ...prev.promotionalBanners,
+          { id: `bnr-${Date.now()}`, title, imageUrl: res.dataUrl!, uploadedAt: now },
+        ],
+      }));
+      setNewBannerTitle('');
+      showSuccessNotice('Promotional banner staged. Click "Save Branding & Assets" to apply.');
+    }
+  };
+
   const handleSaveStoreAppearance = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAssetUploadError(null);
     await updateSettings({
+      slogan: storeAppearanceForm.slogan.trim() || 'Style. Quality. Elegance.',
+      companyLogoUrl: storeAppearanceForm.companyLogoUrl || undefined,
       bannerImageUrl: storeAppearanceForm.bannerImageUrl.trim(),
+      companyPhotos: storeAppearanceForm.companyPhotos,
+      promotionalBanners: storeAppearanceForm.promotionalBanners,
       storefrontSettings: {
         ...settings.storefrontSettings,
         announcementBanner: storeAppearanceForm.announcementBanner.trim(),
       },
     });
-    showSuccessNotice('Storefront appearance & banner saved successfully!');
+    showSuccessNotice('Company branding, logo, photos, and banners saved successfully!');
   };
 
   const handleSaveProductDisplay = async (e: React.FormEvent) => {
@@ -376,10 +446,19 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     }
   };
 
+  const [confirmRemovePin, setConfirmRemovePin] = useState(false);
+
   const handleRemovePin = async () => {
-    if (!confirm('Are you sure you want to remove the terminal PIN lock?')) return;
     await removeOwnerPin();
+    setConfirmRemovePin(false);
     setPinStatusMessage({ type: 'success', text: 'Master Terminal PIN removed.' });
+  };
+
+  const handleDownloadBackup = async () => {
+    const nowIso = new Date().toISOString();
+    safeStorage.setItem('LAST_BACKUP_DOWNLOAD_TIME', nowIso);
+    setLastBackupDownloadIso(nowIso);
+    await exportJsonBackup();
   };
 
   const handleFileSelectForRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -396,15 +475,18 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
           setRestoreErrorMessage(validation.error || 'The backup file is corrupt or incompatible.');
           setRestoreCandidateData(null);
           setRestoreValidationSummary(null);
+          setRestoreCollisions(null);
         } else {
           setRestoreErrorMessage(null);
           setRestoreCandidateData(parsed);
           setRestoreValidationSummary(validation);
+          detectBackupCollisions(parsed).then(setRestoreCollisions).catch(() => setRestoreCollisions(null));
         }
       } catch {
         setRestoreErrorMessage('Invalid JSON format: Unable to read file.');
         setRestoreCandidateData(null);
         setRestoreValidationSummary(null);
+        setRestoreCollisions(null);
       }
     };
     reader.readAsText(file);
@@ -420,12 +502,14 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     setIsRestoring(false);
 
     if (res.success) {
+      const restoredCount = res.restoredStores?.length || ALL_BACKUP_COLLECTIONS.length;
       setRestoreCandidateData(null);
       setRestoreValidationSummary(null);
+      setRestoreCollisions(null);
       setRestoreSuccessMessage(
         mode === 'legacy_merge'
           ? 'Safe Legacy Import complete! Present collections restored while absent stores were strictly preserved untouched.'
-          : 'Database successfully restored and reloaded across all 16 collections!'
+          : `Database successfully restored and reloaded across ${restoredCount} collections!`
       );
       setTimeout(() => setRestoreSuccessMessage(null), 5000);
     } else {
@@ -628,31 +712,141 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* 2. STORE PORTAL APPEARANCE */}
+      {/* 2. COMPANY BRANDING, ASSETS & STORE PORTAL APPEARANCE */}
       {/* ========================================================================= */}
       {activeSection === 'store_appearance' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-5">
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Globe className="w-4 h-4 text-blue-600" />
-              <span>Store Portal Appearance & Showcase Photos</span>
+        <div className="bg-white border border-[#d8d1c2] rounded-2xl p-6 shadow-2xs space-y-5">
+          <div className="border-b border-[#d8d1c2] pb-3">
+            <h2 className="text-base font-bold text-[#143f2c] flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#c6a87b]" />
+              <span>Company Branding, Assets &amp; Storefront Appearance</span>
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Admin-controlled banner photos, overview text, and promotional banners displayed in the customer storefront.
+            <p className="text-xs text-slate-600 mt-0.5">
+              Upload your official logo (max 2 MB), company photographs, and promotional banners (max 5 MB). Only PNG, JPG, JPEG, and WebP images are allowed.
             </p>
           </div>
 
-          <form onSubmit={handleSaveStoreAppearance} className="space-y-4 max-w-2xl text-xs">
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Main Hero / Banner Image URL</label>
-              <input
-                type="url"
-                value={storeAppearanceForm.bannerImageUrl}
-                onChange={(e) => setStoreAppearanceForm({ ...storeAppearanceForm, bannerImageUrl: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none font-mono"
-              />
+          {assetUploadError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{assetUploadError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveStoreAppearance} className="space-y-6 max-w-3xl text-xs">
+            {/* Official Company Logo (Max 2 MB) */}
+            <div className="p-4 bg-[#efebe0]/60 border border-[#d8d1c2] rounded-xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-[#143f2c]">Official Company Logo</h3>
+                  <p className="text-[11px] text-slate-600">
+                    Used across Admin Portal, Storefront, Login, Customer Portal, Invoices/Receipts, and Reports. Max 2 MB (PNG, JPG, JPEG, WebP).
+                  </p>
+                </div>
+                <label className="px-3.5 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-semibold rounded-xl cursor-pointer inline-flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Logo</span>
+                  <input
+                    type="file"
+                    accept={ACCEPT_BRAND_IMAGE_ATTR}
+                    onChange={(e) => void handleBrandingAssetUpload(e, 'logo')}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {storeAppearanceForm.companyLogoUrl ? (
+                <div className="flex items-center gap-4 bg-white p-3 rounded-xl border border-[#d8d1c2]">
+                  <img
+                    src={storeAppearanceForm.companyLogoUrl}
+                    alt="Official Company Logo Preview"
+                    className="h-14 w-auto max-w-[200px] object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setStoreAppearanceForm((prev) => ({ ...prev, companyLogoUrl: '' }))}
+                    className="px-3 py-1.5 border border-rose-200 text-rose-700 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer"
+                  >
+                    Remove Logo
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-white p-3 rounded-xl border border-dashed border-[#c6a87b] text-[#143f2c] font-bold">
+                  ELEVA TEXTILE PVT LTD{' '}
+                  <span className="font-normal text-slate-500 text-[11px]">
+                    (temporary text-based name until official logo is uploaded)
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Official Slogan */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[#143f2c] font-bold mb-1">Official Company Slogan</label>
+                <input
+                  type="text"
+                  value={storeAppearanceForm.slogan}
+                  onChange={(e) => setStoreAppearanceForm({ ...storeAppearanceForm, slogan: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#d8d1c2] rounded-xl focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[#143f2c] font-bold mb-1">Store Announcement Bar Text</label>
+                <input
+                  type="text"
+                  value={storeAppearanceForm.announcementBanner}
+                  onChange={(e) => setStoreAppearanceForm({ ...storeAppearanceForm, announcementBanner: e.target.value })}
+                  className="w-full px-3 py-2 border border-[#d8d1c2] rounded-xl focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Locked Brand Palette Display */}
+            <div className="p-3 bg-[#efebe0]/50 border border-[#d8d1c2] rounded-xl">
+              <div className="text-[11px] font-bold text-[#143f2c] mb-2">Locked Official Brand Colors</div>
+              <div className="flex flex-wrap gap-3 text-[11px] font-mono">
+                <span className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-[#d8d1c2]">
+                  <span className="w-3.5 h-3.5 rounded bg-[#143f2c] border border-black/10" /> Forest Green #143f2c
+                </span>
+                <span className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-[#d8d1c2]">
+                  <span className="w-3.5 h-3.5 rounded bg-[#c6a87b] border border-black/10" /> Warm Gold #c6a87b
+                </span>
+                <span className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-[#d8d1c2]">
+                  <span className="w-3.5 h-3.5 rounded bg-[#efebe0] border border-black/10" /> Rich Cream #efebe0
+                </span>
+              </div>
+            </div>
+
+            {/* Promotional Banner Upload (Max 5 MB) + URL */}
+            <div className="space-y-2">
+              <label className="block text-[#143f2c] font-bold">Main Hero / Promotional Banner (URL or Upload max 5 MB)</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  placeholder="Optional banner title"
+                  value={newBannerTitle}
+                  onChange={(e) => setNewBannerTitle(e.target.value)}
+                  className="sm:w-48 px-3 py-2 border border-[#d8d1c2] rounded-xl"
+                />
+                <input
+                  type="url"
+                  value={storeAppearanceForm.bannerImageUrl}
+                  onChange={(e) => setStoreAppearanceForm({ ...storeAppearanceForm, bannerImageUrl: e.target.value })}
+                  className="flex-1 px-3 py-2 border border-[#d8d1c2] rounded-xl focus:ring-2 focus:ring-[#143f2c] focus:outline-none font-mono"
+                />
+                <label className="px-3.5 py-2 bg-[#c6a87b] hover:bg-[#143f2c] text-[#143f2c] hover:text-[#efebe0] font-semibold rounded-xl cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Banner</span>
+                  <input
+                    type="file"
+                    accept={ACCEPT_BRAND_IMAGE_ATTR}
+                    onChange={(e) => void handleBrandingAssetUpload(e, 'banner')}
+                    className="hidden"
+                  />
+                </label>
+              </div>
               {storeAppearanceForm.bannerImageUrl && (
-                <div className="mt-2 w-full h-32 rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <div className="mt-2 w-full h-32 rounded-xl overflow-hidden border border-[#d8d1c2] bg-slate-100">
                   <img
                     src={storeAppearanceForm.bannerImageUrl}
                     alt="Store Banner Preview"
@@ -660,24 +854,90 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   />
                 </div>
               )}
+              {storeAppearanceForm.promotionalBanners.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2">
+                  {storeAppearanceForm.promotionalBanners.map((b) => (
+                    <div key={b.id} className="border border-[#d8d1c2] rounded-xl overflow-hidden bg-white">
+                      <img src={b.imageUrl} alt={b.title} className="w-full h-20 object-cover" />
+                      <div className="p-2 flex items-center justify-between gap-1 text-[10px]">
+                        <span className="truncate font-semibold">{b.title}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStoreAppearanceForm((prev) => ({
+                              ...prev,
+                              promotionalBanners: prev.promotionalBanners.filter((x) => x.id !== b.id),
+                            }))
+                          }
+                          className="text-rose-600 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Store Announcement Bar Text</label>
-              <input
-                type="text"
-                value={storeAppearanceForm.announcementBanner}
-                onChange={(e) => setStoreAppearanceForm({ ...storeAppearanceForm, announcementBanner: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none"
-              />
+            {/* Company Photographs Gallery (Max 5 MB) */}
+            <div className="space-y-2 border-t border-[#d8d1c2] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[#143f2c] font-bold">Company Photographs (max 5 MB each)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Photo caption"
+                    value={newPhotoTitle}
+                    onChange={(e) => setNewPhotoTitle(e.target.value)}
+                    className="px-3 py-1.5 border border-[#d8d1c2] rounded-lg"
+                  />
+                  <label className="px-3.5 py-2 bg-[#c6a87b] hover:bg-[#143f2c] text-[#143f2c] hover:text-[#efebe0] font-semibold rounded-xl cursor-pointer inline-flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Add Photo</span>
+                    <input
+                      type="file"
+                      accept={ACCEPT_BRAND_IMAGE_ATTR}
+                      onChange={(e) => void handleBrandingAssetUpload(e, 'photo')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+              {storeAppearanceForm.companyPhotos.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                  {storeAppearanceForm.companyPhotos.map((p) => (
+                    <div key={p.id} className="border border-[#d8d1c2] rounded-xl overflow-hidden bg-white">
+                      <img src={p.imageUrl} alt={p.title} className="w-full h-24 object-cover" />
+                      <div className="p-2 flex items-center justify-between gap-1 text-[10px]">
+                        <span className="truncate font-semibold">{p.title}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStoreAppearanceForm((prev) => ({
+                              ...prev,
+                              companyPhotos: prev.companyPhotos.filter((x) => x.id !== p.id),
+                            }))
+                          }
+                          className="text-rose-600 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500">No company photographs uploaded yet.</p>
+              )}
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex justify-end">
+            <div className="pt-3 border-t border-[#d8d1c2] flex justify-end">
               <button
                 type="submit"
-                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+                className="px-5 py-2.5 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
               >
-                Save Storefront Appearance
+                Save Branding &amp; Assets
               </button>
             </div>
           </form>
@@ -1307,13 +1567,32 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   Set / Update PIN
                 </button>
                 {settings.ownerPinHash && (
-                  <button
-                    type="button"
-                    onClick={handleRemovePin}
-                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold rounded-xl cursor-pointer"
-                  >
-                    Remove PIN
-                  </button>
+                  confirmRemovePin ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRemovePin}
+                        className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl cursor-pointer"
+                      >
+                        Confirm Remove PIN
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemovePin(false)}
+                        className="px-3 py-2 border border-slate-300 text-slate-600 font-semibold rounded-xl cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemovePin(true)}
+                      className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold rounded-xl cursor-pointer"
+                    >
+                      Remove PIN
+                    </button>
+                  )
                 )}
               </div>
             </form>
@@ -1474,14 +1753,48 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
 
           <div className="space-y-4 max-w-2xl text-xs">
             {/* End of Day Backup Reminder Banner */}
-            {(!settings.lastBackupDate || !settings.lastBackupDate.startsWith(new Date().toISOString().slice(0, 10))) && (
-              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            {(!lastBackupDownloadIso || !lastBackupDownloadIso.startsWith(new Date().toISOString().slice(0, 10))) ? (
+              <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-amber-950 flex items-start gap-3 shadow-2xs">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <strong className="font-bold text-amber-900 text-sm">Daily End-of-Day Backup Required</strong>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200 text-amber-900">
+                      Pending Today
+                    </span>
+                  </div>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Today&apos;s business records have not yet been backed up to external storage. Download a complete JSON archive before closing the terminal to safeguard against hardware failure.
+                  </p>
+                  <p className="text-[11px] text-amber-800 font-mono">
+                    Last browser backup download initiated:{' '}
+                    <strong>
+                      {lastBackupDownloadIso
+                        ? new Date(lastBackupDownloadIso).toLocaleString()
+                        : 'Never initiated'}
+                    </strong>
+                  </p>
+                  <p className="text-[10px] text-amber-700 italic">
+                    Note: Clicking &quot;Download Backup JSON&quot; initiates a browser file download. Please ensure the downloaded file is safely copied to physical external storage (USB / external hard drive).
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-950 flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <strong className="block font-bold">Daily End-of-Day Backup Reminder:</strong>
-                  <span className="text-[11px] text-amber-800 leading-relaxed block mt-0.5">
-                    Today's business records have not yet been backed up to external storage. Download a JSON backup at the close of business to preserve all transactions and balances.
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <strong className="font-bold text-emerald-900 text-xs">Today&apos;s End-of-Day Backup Initiated</strong>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-200 text-emerald-900">
+                      Completed
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-800 font-mono mt-0.5">
+                    Last download initiated: {new Date(lastBackupDownloadIso).toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-emerald-700 italic mt-0.5">
+                    Note: Ensure the downloaded JSON file is safely retained on an external storage drive.
+                  </p>
                 </div>
               </div>
             )}
@@ -1504,15 +1817,15 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
             {/* JSON Full Backup & Safe Restore */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
               <strong className="text-slate-900 block font-bold text-sm">
-                Full Database JSON Backup & Safe Restore (All 16 Stores)
+                Full Database JSON Backup &amp; Safe Restore (All 37 Stores)
               </strong>
               <p className="text-slate-600 text-[11px] leading-relaxed">
-                Atomic export and restoration protecting all products, variants, stock movements, customers, central orders, invoices, payments, and supplier ledgers. Restoration enforces strict pre-validation before mutating any records.
+                Atomic export and restoration protecting all 16 core wholesale stores (products, variants, stock, purchases, sales, customers, orders, suppliers) and all 21 extended stores (commission rules, accounting settings, tax/GST settlements, matrix trees, binary tree, GPG, tokens, entitlements, and system counters).
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={exportJsonBackup}
+                  onClick={handleDownloadBackup}
                   className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />
@@ -1566,6 +1879,9 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Admin-Only Safe Fresh Start Reset */}
+            <SafeFreshStartPanel />
           </div>
         </div>
       )}
@@ -1603,15 +1919,30 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
 
             <div className="p-5 space-y-4 text-xs">
               {/* Validation Status Banner */}
-              {restoreValidationSummary.isComplete16Stores ? (
+              {restoreValidationSummary.isComplete37Stores ? (
                 <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-900 flex items-start gap-2.5">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
                     <strong className="block text-emerald-950 font-bold text-sm">
-                      Complete 16-Collection Enterprise Backup Verified
+                      Complete 37-Store Enterprise Backup Verified
                     </strong>
                     <p className="text-[11px] leading-relaxed text-emerald-800 mt-0.5">
-                      All 16 required IndexedDB stores are present and structurally verified. A Full Restore will atomically replace current local data with these records in a single rollback-safe transaction.
+                      All 37 IndexedDB stores (16 Core Wholesale + 21 Commission, Matrix, Binary, Accounting, Tax &amp; Business Rule stores) are present and structurally verified.
+                    </p>
+                  </div>
+                </div>
+              ) : restoreValidationSummary.isLegacy16StoreBackup ? (
+                <div className="p-3.5 bg-sky-50 border border-sky-300 rounded-2xl text-sky-950 flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-sky-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block text-sky-950 font-bold text-sm flex flex-wrap items-center gap-2">
+                      <span>Legacy 16-Store Core Backup Detected</span>
+                      <span className="px-2 py-0.5 bg-sky-200 text-sky-900 rounded-md text-[10px] font-mono">
+                        {restoreValidationSummary.missingExtendedStores?.length ?? 21} Extended Stores Absent
+                      </span>
+                    </strong>
+                    <p className="text-[11px] leading-relaxed text-sky-900 mt-1">
+                      All 16 core wholesale stores are present, while {restoreValidationSummary.missingExtendedStores?.length ?? 21} extended stores (commission rules, matrix, binary, accounting, tax &amp; business rules) are not in this legacy file. Restoring will replace only present stores and preserve absent extended stores untouched.
                     </p>
                   </div>
                 </div>
@@ -1620,38 +1951,58 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <strong className="block text-amber-950 font-bold text-sm flex items-center gap-2">
-                      <span>Legacy / Partial Backup Detected</span>
+                      <span>Incomplete / Partial Backup Detected</span>
                       <span className="px-2 py-0.5 bg-amber-200 text-amber-900 rounded-md text-[10px] font-mono">
-                        {restoreValidationSummary.missingStores?.length ?? 0} Collections Missing
+                        {restoreValidationSummary.missingCoreStores?.length ?? restoreValidationSummary.missingStores?.length ?? 0} Core Collections Missing
                       </span>
                     </strong>
                     <p className="text-[11px] leading-relaxed text-amber-900 mt-1">
-                      <strong className="font-semibold text-rose-800">DATA LOSS PREVENTION:</strong> Standard Full Restore is blocked because wiping the database would permanently erase records in the {restoreValidationSummary.missingStores?.length ?? 0} unrepresented stores ({restoreValidationSummary.missingStores?.join(', ') ?? 'None'}).
+                      <strong className="font-semibold text-rose-800">DATA LOSS PREVENTION:</strong> Standard Full Restore is blocked because core wholesale collections are missing ({(restoreValidationSummary.missingCoreStores || restoreValidationSummary.missingStores || []).join(', ') || 'None'}).
                     </p>
                     <p className="text-[11px] leading-relaxed text-amber-950 mt-1 font-medium">
-                      Use <strong>Safe Legacy Import</strong> below: it will import all present collections while strictly locking and preserving your existing local data in all absent collections.
+                      Use <strong>Safe Legacy Import</strong> below: it will import present collections while strictly locking and preserving your existing local data in all absent collections.
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* 16 Collections Breakdown Table */}
+              {/* Record ID Collision Warning Banner */}
+              {restoreCollisions && restoreCollisions.totalCollisions > 0 && (
+                <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-2xl text-rose-950 flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block text-rose-950 font-bold text-sm">
+                      Warning: {restoreCollisions.totalCollisions} Existing Record Collision(s) Detected
+                    </strong>
+                    <p className="text-[11px] text-rose-900 mt-1 leading-relaxed">
+                      Records already exist in your local database with matching IDs/keys across{' '}
+                      <strong>{Object.keys(restoreCollisions.storeCollisions).length} collection(s)</strong> ({Object.entries(restoreCollisions.storeCollisions).map(([store, info]) => `${store}: ${info.count}`).join(', ')}).
+                    </p>
+                    <p className="text-[11px] text-rose-950 mt-1 font-semibold">
+                      Restoring will overwrite these existing local records with the data from the uploaded backup.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* All 37 Collections Breakdown Table */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-slate-700 font-bold px-1">
-                  <span>IndexedDB Collections Audit (16 Total)</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700 font-bold px-1">
+                  <span>IndexedDB Collections Audit ({ALL_BACKUP_COLLECTIONS.length} Total)</span>
                   <span className="text-[11px] font-normal text-slate-500">
-                    {BACKUP_COLLECTIONS.filter(c => restoreValidationSummary.presentStores?.includes(c.storeName)).length} of 16 present
+                    {ALL_BACKUP_COLLECTIONS.filter(c => restoreValidationSummary.presentStores?.includes(c.storeName)).length} of {ALL_BACKUP_COLLECTIONS.length} present · Core {BACKUP_COLLECTIONS.filter(c => restoreValidationSummary.presentStores?.includes(c.storeName)).length}/{BACKUP_COLLECTIONS.length} · Extended {EXTENDED_BACKUP_COLLECTIONS.filter(c => restoreValidationSummary.presentStores?.includes(c.storeName)).length}/{EXTENDED_BACKUP_COLLECTIONS.length}
                   </span>
                 </div>
-                <div className="border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100 max-h-56 overflow-y-auto bg-slate-50/50">
-                  <div className="grid grid-cols-12 p-2 bg-slate-100 font-sans font-bold text-slate-700 text-[11px]">
+                <div className="border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100 max-h-72 overflow-y-auto bg-slate-50/50">
+                  <div className="grid grid-cols-12 p-2 bg-slate-100 font-sans font-bold text-slate-700 text-[11px] sticky top-0 z-10">
                     <div className="col-span-6">Collection Entity</div>
                     <div className="col-span-3 text-center">Status</div>
                     <div className="col-span-3 text-right">Records</div>
                   </div>
-                  {BACKUP_COLLECTIONS.map((col) => {
+                  {ALL_BACKUP_COLLECTIONS.map((col, idx) => {
                     const isPresent = restoreValidationSummary.presentStores?.includes(col.storeName) ?? false;
                     const count = restoreValidationSummary.collectionCounts?.[col.storeName] ?? 0;
+                    const isExtended = idx >= BACKUP_COLLECTIONS.length;
 
                     return (
                       <div
@@ -1661,7 +2012,18 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                         }`}
                       >
                         <div className="col-span-6 flex flex-col">
-                          <span className="font-semibold text-slate-800">{col.label}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-slate-800">{col.label}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                isExtended
+                                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {isExtended ? 'Extended' : 'Core'}
+                            </span>
+                          </div>
                           <span className="text-[10px] font-mono text-slate-400">{col.jsonKey} ({col.storeName})</span>
                         </div>
                         <div className="col-span-3 text-center">
@@ -1706,7 +2068,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                     <button
                       type="button"
                       disabled
-                      title="Standard Full Restore is disabled because this backup lacks some collections. Performing a full restore would erase existing data in missing stores."
+                      title="Standard Full Restore is disabled because this backup lacks core collections. Performing a full restore would erase existing data in missing stores."
                       className="px-3.5 py-2 border border-slate-200 bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed opacity-60"
                     >
                       Full Restore (Blocked)
@@ -1729,7 +2091,13 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                     className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold rounded-xl cursor-pointer shadow-xs flex items-center gap-1.5"
                   >
                     <Check className="w-4 h-4" />
-                    <span>{isRestoring ? 'Restoring Database...' : 'Confirm Full Restore (All 16 Stores)'}</span>
+                    <span>
+                      {isRestoring
+                        ? 'Restoring Database...'
+                        : restoreValidationSummary.isComplete37Stores
+                        ? 'Confirm Full Restore (All 37 Stores)'
+                        : 'Confirm Legacy 16-Store Restore (Preserve 21 Extended)'}
+                    </span>
                   </button>
                 )}
               </div>

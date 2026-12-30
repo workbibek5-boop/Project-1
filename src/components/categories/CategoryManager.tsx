@@ -113,17 +113,16 @@ export const CategoryManager: React.FC<CategoryManagerProps> = ({ onSelectCatego
     }
   };
 
-  const handleDelete = async (cat: WholesaleCategory) => {
-    const stats = categoryStats[cat.name];
-    if (stats && stats.count > 0) {
-      if (!confirm(`Warning: ${stats.count} product(s) are currently categorized as "${cat.name}". Are you sure you want to delete this category?`)) {
-        return;
-      }
-    } else {
-      if (!confirm(`Delete category "${cat.name}"?`)) return;
-    }
+  const [pendingDeleteCat, setPendingDeleteCat] = useState<WholesaleCategory | null>(null);
 
-    await deleteCategory(cat.id);
+  const handleDelete = (cat: WholesaleCategory) => {
+    setPendingDeleteCat(cat);
+  };
+
+  const confirmDeleteCategory = async () => {
+    if (!pendingDeleteCat) return;
+    await deleteCategory(pendingDeleteCat.id);
+    setPendingDeleteCat(null);
   };
 
   return (
@@ -341,6 +340,39 @@ export const CategoryManager: React.FC<CategoryManagerProps> = ({ onSelectCatego
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {pendingDeleteCat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+              <span>Delete Category &ldquo;{pendingDeleteCat.name}&rdquo;?</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              {(categoryStats[pendingDeleteCat.name]?.count || 0) > 0
+                ? `Warning: ${categoryStats[pendingDeleteCat.name].count} product(s) are currently categorized under "${pendingDeleteCat.name}".`
+                : 'This category will be removed from the catalog organization list.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCat(null)}
+                className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteCategory}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+              >
+                Delete Category
+              </button>
+            </div>
           </div>
         </div>
       )}

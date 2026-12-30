@@ -90,7 +90,17 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   const [payRefInput, setPayRefInput] = useState('');
   const [payMethodInput, setPayMethodInput] = useState('fonepay_qr');
   const [payNotesInput, setPayNotesInput] = useState('');
+  const [payModalError, setPayModalError] = useState<string | null>(null);
   const [isSubmittingPay, setIsSubmittingPay] = useState(false);
+
+  // In-app Customer Lifecycle Confirmation Modal (Replaces prompt/confirm)
+  const [customerLifecycleModal, setCustomerLifecycleModal] = useState<{
+    action: 'reject' | 'suspend';
+    customer: WholesaleCustomer;
+  } | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState(
+    'Wholesale application did not meet trading eligibility criteria.'
+  );
 
   const now = new Date();
   const todayStr = now.toISOString().slice(0, 10);
@@ -130,12 +140,76 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     }, 0);
   }, [filteredSalesForDateRange]);
 
-  // Customer Approvals Queue (Pending registrations from Store Portal or Admin)
+  // Customer Approvals Queue (Pending registrations from Store Portal or Admin, excluding archived)
   const pendingApprovalCustomers = useMemo(() => {
     return customers.filter(
-      (c) => c.approvalStatus === 'pending' || (c.status === 'inactive' && c.approvalStatus !== 'rejected')
+      (c) =>
+        !c.isArchived &&
+        (c.approvalStatus === 'pending' || (c.status === 'inactive' && c.approvalStatus !== 'rejected'))
     );
   }, [customers]);
+
+  // Deduplicated Automatic Low-Stock Alerts (unique per product+variant; never duplicates)
+  const lowStockAlerts = useMemo(() => {
+    const defaultThreshold = settings.defaultLowStockThreshold || 10;
+    const dedup = new Map<
+      string,
+      {
+        key: string;
+        productId: string;
+        productName: string;
+        sku: string;
+        variantLabel: string;
+        currentStock: number;
+        minThreshold: number;
+        status: 'out' | 'low';
+      }
+    >();
+
+    for (const prod of products) {
+      if (prod.isActive === false) continue;
+      if (prod.variants && prod.variants.length > 0) {
+        for (const v of prod.variants) {
+          const minThreshold = v.lowStockAlert ?? defaultThreshold;
+          const stock = Number(v.stock || 0);
+          if (stock <= minThreshold) {
+            const key = `${prod.id}::${v.id || `${v.size}-${v.color}`}`;
+            if (!dedup.has(key)) {
+              dedup.set(key, {
+                key,
+                productId: prod.id,
+                productName: prod.name,
+                sku: v.sku || prod.sku,
+                variantLabel: `${v.size || 'Std'} / ${v.color || 'Std'}`,
+                currentStock: stock,
+                minThreshold,
+                status: stock <= 0 ? 'out' : 'low',
+              });
+            }
+          }
+        }
+      } else {
+        const stock = Number(prod.totalStock || 0);
+        if (stock <= defaultThreshold) {
+          const key = `${prod.id}::default`;
+          if (!dedup.has(key)) {
+            dedup.set(key, {
+              key,
+              productId: prod.id,
+              productName: prod.name,
+              sku: prod.sku,
+              variantLabel: 'Standard',
+              currentStock: stock,
+              minThreshold: defaultThreshold,
+              status: stock <= 0 ? 'out' : 'low',
+            });
+          }
+        }
+      }
+    }
+
+    return Array.from(dedup.values()).sort((a, b) => a.currentStock - b.currentStock);
+  }, [products, settings.defaultLowStockThreshold]);
 
   // Financial aggregates mapped per customer
   const customerFinancialMap = useMemo(() => {
@@ -220,8 +294,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   // Tab 1 Filtered Customers List
   const filteredCustomersList = useMemo(() => {
     return customers.filter((c) => {
-      // Status filter
-      if (customerStatusFilter === 'pending') {
+      if (customerStatusFilter === 'archived') {
+        if (!c.isArchived) return false;
+      } else if (c.isArchived) {
+        return false;
+      } else if (customerStatusFilter === 'pending') {
         if (c.approvalStatus !== 'pending' && !(c.status === 'inactive' && c.approvalStatus !== 'rejected'))
           return false;
       } else if (customerStatusFilter === 'approved') {
@@ -331,48 +408,48 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     }
   };
 
-  const handleReject = async (customer: WholesaleCustomer) => {
-    const reason = prompt(
-      `Reject registration for ${customer.name}? Enter optional rejection reason for record:`,
-      'Wholesale application did not meet trading eligibility criteria.'
-    );
-    if (reason === null) return;
-
-    setIsProcessingApproval(customer.id);
-    try {
-      const res = await rejectCustomer(customer.id, reason);
-      if (res.success) {
-        setActionNotice({
-          type: 'success',
-          message: `Customer application for "${customer.name}" rejected and access restricted.`,
-        });
-      } else {
-        setActionNotice({ type: 'error', message: res.error || 'Failed to reject application.' });
-      }
-    } catch (err: any) {
-      setActionNotice({ type: 'error', message: err?.message || 'Error rejecting account.' });
-    } finally {
-      setIsProcessingApproval(null);
-      setTimeout(() => setActionNotice(null), 4000);
-    }
+  const handleReject = (customer: WholesaleCustomer) => {
+    setRejectReasonInput('Wholesale application did not meet trading eligibility criteria.');
+    setCustomerLifecycleModal({ action: 'reject', customer });
   };
 
-  const handleSuspend = async (customer: WholesaleCustomer) => {
-    if (!confirm(`Are you sure you want to suspend account for ${customer.name} (${customer.serialNumber})?`))
-      return;
+  const handleSuspend = (customer: WholesaleCustomer) => {
+    setCustomerLifecycleModal({ action: 'suspend', customer });
+  };
+
+  const executeConfirmedCustomerLifecycle = async () => {
+    if (!customerLifecycleModal) return;
+    const { action, customer } = customerLifecycleModal;
     setIsProcessingApproval(customer.id);
     try {
-      const res = await suspendCustomer(customer.id);
-      if (res.success) {
-        setActionNotice({
-          type: 'success',
-          message: `Customer "${customer.name}" has been suspended. Store login & checkout access revoked.`,
-        });
+      if (action === 'reject') {
+        const res = await rejectCustomer(
+          customer.id,
+          rejectReasonInput.trim() || 'Wholesale application rejected by administration.'
+        );
+        if (res.success) {
+          setActionNotice({
+            type: 'success',
+            message: `Customer application for "${customer.name}" rejected and access restricted.`,
+          });
+          setCustomerLifecycleModal(null);
+        } else {
+          setActionNotice({ type: 'error', message: res.error || 'Failed to reject application.' });
+        }
       } else {
-        setActionNotice({ type: 'error', message: res.error || 'Failed to suspend account.' });
+        const res = await suspendCustomer(customer.id);
+        if (res.success) {
+          setActionNotice({
+            type: 'success',
+            message: `Customer "${customer.name}" has been suspended. Store login & checkout access revoked.`,
+          });
+          setCustomerLifecycleModal(null);
+        } else {
+          setActionNotice({ type: 'error', message: res.error || 'Failed to suspend account.' });
+        }
       }
     } catch (err: any) {
-      setActionNotice({ type: 'error', message: err?.message || 'Error suspending account.' });
+      setActionNotice({ type: 'error', message: err?.message || 'Error updating customer status.' });
     } finally {
       setIsProcessingApproval(null);
       setTimeout(() => setActionNotice(null), 4000);
@@ -408,17 +485,19 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     setPayRefInput('');
     setPayMethodInput('fonepay_qr');
     setPayNotesInput('');
+    setPayModalError(null);
   };
 
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPayModalError(null);
     if (!paymentTargetSale) return;
     if (!payRefInput.trim()) {
-      alert('Confirmed payment reference / transaction voucher ID is required.');
+      setPayModalError('Confirmed payment reference / transaction voucher ID is required.');
       return;
     }
     if (payAmountInput <= 0) {
-      alert('Payment amount must be greater than zero.');
+      setPayModalError('Payment amount must be greater than zero.');
       return;
     }
 
@@ -438,10 +517,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         });
         setPaymentTargetSale(null);
       } else {
-        alert(res.error || 'Failed to record bill payment.');
+        setPayModalError(res.error || 'Failed to record bill payment.');
       }
     } catch (err: any) {
-      alert(err?.message || 'Error saving payment.');
+      setPayModalError(err?.message || 'Error saving payment.');
     } finally {
       setIsSubmittingPay(false);
       setTimeout(() => setActionNotice(null), 4000);
@@ -458,7 +537,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             <span aria-hidden="true">·</span>
             <span>Real Database Records</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 mt-0.5">
+          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-[#143f2c] mt-0.5">
             {settings.businessName} Control Center
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -473,7 +552,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         </div>
 
         {/* Date Filter Pills */}
-        <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+        <div className="flex items-center gap-1.5 bg-[#efebe0] border border-[#d8d1c2] p-1 rounded-xl text-xs font-semibold">
           {[
             { id: 'today', label: 'Today' },
             { id: 'week', label: 'Last 7 Days' },
@@ -485,8 +564,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               onClick={() => setDateFilter(f.id as any)}
               className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
                 dateFilter === f.id
-                  ? 'bg-slate-900 text-white font-bold shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#143f2c] text-[#efebe0] font-bold shadow-xs'
+                  : 'text-[#143f2c]/80 hover:text-[#143f2c]'
               }`}
             >
               {f.label}
@@ -524,40 +603,40 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* 2. Primary 4 Financial Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Invoiced Sales */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+        <div className="bg-white border border-[#d8d1c2] rounded-2xl p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">
+            <span className="text-xs font-semibold text-slate-600">
               Invoiced Sales ({dateFilter === 'today' ? 'Today' : dateFilter === 'month' ? 'MTD' : dateFilter === 'week' ? '7 Days' : 'All Time'})
             </span>
-            <span className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700">
+            <span className="p-1.5 rounded-lg bg-[#efebe0] text-[#143f2c]">
               <TrendingUp className="w-4 h-4" />
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 mt-2 font-mono">
+          <div className="text-xl sm:text-2xl font-black text-[#143f2c] mt-2 font-mono">
             {formatNpr(filteredSalesTotal)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
             <span>{filteredSalesForDateRange.length} invoice(s) issued</span>
-            <span className="text-emerald-700 font-semibold font-mono">Realized</span>
+            <span className="text-[#143f2c] font-semibold font-mono">Realized</span>
           </div>
         </div>
 
         {/* Card 2: Collected Cash Payments */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+        <div className="bg-white border border-[#d8d1c2] rounded-2xl p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Realized Collections</span>
-            <span className="p-1.5 rounded-lg bg-blue-50 text-blue-700">
+            <span className="text-xs font-semibold text-slate-600">Realized Collections</span>
+            <span className="p-1.5 rounded-lg bg-[#efebe0] text-[#143f2c]">
               <Receipt className="w-4 h-4" />
             </span>
           </div>
-          <div className="text-xl sm:text-2xl font-black text-blue-900 mt-2 font-mono">
+          <div className="text-xl sm:text-2xl font-black text-[#143f2c] mt-2 font-mono">
             {formatNpr(totalCollectedPayments)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between">
-            <span className="text-blue-700 font-medium">Bank & Fonepay Verified</span>
+            <span className="text-[#8a6d43] font-medium">Verified Receipts</span>
             <button
               onClick={() => setActiveMainTab('payments_gsm')}
-              className="text-blue-700 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
+              className="text-[#143f2c] hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer"
             >
               Balances &rarr;
             </button>
@@ -627,6 +706,82 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         </div>
       </div>
 
+      {/* AUTOMATIC DEDUPLICATED LOW-STOCK ALERTS */}
+      {lowStockAlerts.length > 0 && (
+        <div className="bg-white border border-amber-300 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-[#143f2c] flex items-center gap-2">
+                  <span>Low-Stock Alerts</span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 font-mono text-[10px] font-bold">
+                    {lowStockAlerts.length} Unique
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Automatically detected items at or below minimum stock level (deduplicated per SKU/variant).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('inventory')}
+              className="px-3.5 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors"
+            >
+              Open Inventory &rarr;
+            </button>
+          </div>
+          <div className="overflow-x-auto border border-[#d8d1c2] rounded-xl">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-[#efebe0] text-[#143f2c] text-[10px] font-bold uppercase tracking-wider">
+                <tr>
+                  <th className="py-2 px-3">Product</th>
+                  <th className="py-2 px-3">SKU / Variant</th>
+                  <th className="py-2 px-3 text-center">Current Stock</th>
+                  <th className="py-2 px-3 text-center">Min Threshold</th>
+                  <th className="py-2 px-3 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {lowStockAlerts.slice(0, 8).map((alert) => (
+                  <tr key={alert.key} className="hover:bg-[#efebe0]/40">
+                    <td className="py-2 px-3 font-semibold text-[#143f2c]">{alert.productName}</td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-slate-600">
+                      {alert.sku} · {alert.variantLabel}
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono font-bold text-rose-700">
+                      {alert.currentStock} pcs
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono text-slate-600">
+                      {alert.minThreshold} pcs
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          alert.status === 'out'
+                            ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                            : 'bg-amber-100 text-amber-900 border border-amber-200'
+                        }`}
+                      >
+                        {alert.status === 'out' ? 'Out of Stock' : 'Low Stock'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {lowStockAlerts.length > 8 && (
+            <div className="text-[11px] text-slate-500 text-right">
+              Showing 8 of {lowStockAlerts.length} low-stock variants — open Inventory to manage all.
+            </div>
+          )}
+        </div>
+      )}
+
       {/* PART 1A — DEDICATED CUSTOMER APPROVAL QUEUE (When there are pending registrations) */}
       {pendingApprovalCustomers.length > 0 && (
         <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-300/80 rounded-2xl p-5 shadow-2xs space-y-4">
@@ -677,7 +832,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       {cust.phone || '—'}
                     </td>
                     <td className="py-3 px-3 text-slate-600">
-                      {cust.city || cust.address || 'Kathmandu, Nepal'}
+                      {cust.city || cust.address || '—'}
                     </td>
                     <td className="py-3 px-3">
                       <span className="px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-slate-900 text-amber-400">
@@ -720,22 +875,22 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* PART 1B — EXACTLY TWO PROMINENT DASHBOARD TABS */}
       <div className="space-y-4">
         {/* Large Distinguishable Tab Selector */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-1.5 bg-slate-100/90 rounded-2xl border border-slate-200/80 shadow-2xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-1.5 bg-[#efebe0] rounded-2xl border border-[#d8d1c2] shadow-2xs">
           {/* Tab 1: Customers */}
           <button
             type="button"
             onClick={() => setActiveMainTab('customers')}
             className={`flex items-center justify-center gap-3 py-3.5 px-5 rounded-xl transition-all cursor-pointer ${
               activeMainTab === 'customers'
-                ? 'bg-slate-900 text-white shadow-md'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                ? 'bg-[#143f2c] text-white shadow-md'
+                : 'text-[#26364A] hover:text-[#143f2c] hover:bg-white/70'
             }`}
           >
             <div
               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                 activeMainTab === 'customers'
-                  ? 'bg-amber-400 text-slate-950 font-bold'
-                  : 'bg-slate-200 text-slate-700'
+                  ? 'bg-[#c6a87b] text-[#143f2c] font-bold'
+                  : 'bg-white text-[#143f2c]'
               }`}
             >
               <Users className="w-5 h-5" />
@@ -746,16 +901,16 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 <span
                   className={`px-2 py-0.2 rounded-full text-[10px] font-mono ${
                     activeMainTab === 'customers'
-                      ? 'bg-slate-800 text-amber-300'
-                      : 'bg-slate-200 text-slate-700'
+                      ? 'bg-white/20 text-[#efebe0]'
+                      : 'bg-white text-[#143f2c]'
                   }`}
                 >
-                  {customers.length}
+                  {customers.filter((c) => !c.isArchived).length}
                 </span>
               </div>
               <p
                 className={`text-[11px] truncate mt-0.5 ${
-                  activeMainTab === 'customers' ? 'text-slate-300' : 'text-slate-500'
+                  activeMainTab === 'customers' ? 'text-[#efebe0]' : 'text-slate-600'
                 }`}
               >
                 Approval statuses, buyer profiles, contact details & account orders
@@ -769,15 +924,15 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             onClick={() => setActiveMainTab('payments_gsm')}
             className={`flex items-center justify-center gap-3 py-3.5 px-5 rounded-xl transition-all cursor-pointer ${
               activeMainTab === 'payments_gsm'
-                ? 'bg-slate-900 text-white shadow-md'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                ? 'bg-[#143f2c] text-white shadow-md'
+                : 'text-[#26364A] hover:text-[#143f2c] hover:bg-white/70'
             }`}
           >
             <div
               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                 activeMainTab === 'payments_gsm'
-                  ? 'bg-emerald-400 text-slate-950 font-bold'
-                  : 'bg-slate-200 text-slate-700'
+                  ? 'bg-[#c6a87b] text-[#143f2c] font-bold'
+                  : 'bg-white text-[#143f2c]'
               }`}
             >
               <Wallet className="w-5 h-5" />
@@ -788,8 +943,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 <span
                   className={`px-2 py-0.2 rounded-full text-[10px] font-mono ${
                     activeMainTab === 'payments_gsm'
-                      ? 'bg-slate-800 text-emerald-300'
-                      : 'bg-slate-200 text-slate-700'
+                      ? 'bg-white/20 text-[#efebe0]'
+                      : 'bg-white text-[#143f2c]'
                   }`}
                 >
                   {formatNpr(totalOutstandingBalance)}
@@ -797,7 +952,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               </div>
               <p
                 className={`text-[11px] truncate mt-0.5 ${
-                  activeMainTab === 'payments_gsm' ? 'text-slate-300' : 'text-slate-500'
+                  activeMainTab === 'payments_gsm' ? 'text-[#efebe0]' : 'text-slate-600'
                 }`}
               >
                 Payment vouchers, balances, partial receipts & textile GSM density tracking
@@ -828,22 +983,33 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               {/* Status Filters */}
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
                 {[
-                  { id: 'all', label: 'All Accounts', count: customers.length },
+                  {
+                    id: 'all',
+                    label: 'All Active Directory',
+                    count: customers.filter((c) => !c.isArchived).length,
+                  },
                   { id: 'pending', label: 'Pending Approval', count: pendingApprovalCustomers.length },
                   {
                     id: 'approved',
                     label: 'Approved',
-                    count: customers.filter((c) => c.status === 'active' && c.approvalStatus === 'approved').length,
+                    count: customers.filter(
+                      (c) => !c.isArchived && c.status === 'active' && c.approvalStatus === 'approved'
+                    ).length,
                   },
                   {
                     id: 'suspended',
                     label: 'Suspended',
-                    count: customers.filter((c) => c.status === 'suspended').length,
+                    count: customers.filter((c) => !c.isArchived && c.status === 'suspended').length,
                   },
                   {
                     id: 'rejected',
                     label: 'Rejected',
-                    count: customers.filter((c) => c.approvalStatus === 'rejected').length,
+                    count: customers.filter((c) => !c.isArchived && c.approvalStatus === 'rejected').length,
+                  },
+                  {
+                    id: 'archived',
+                    label: 'Archived',
+                    count: customers.filter((c) => Boolean(c.isArchived)).length,
                   },
                 ].map((pill) => (
                   <button
@@ -854,8 +1020,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                       customerStatusFilter === pill.id
-                        ? 'bg-slate-900 text-white shadow-2xs'
-                        : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#143f2c] text-white shadow-2xs'
+                        : 'bg-[#efebe0] text-[#143f2c] hover:bg-[#143f2c] hover:text-[#efebe0]'
                     }`}
                   >
                     <span>{pill.label}</span>
@@ -917,7 +1083,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                           <td className="py-3 px-3.5">
                             <div className="font-mono text-slate-700">{cust.phone || '—'}</div>
                             <div className="text-[11px] text-slate-500">
-                              {cust.city || 'Kathmandu'}
+                              {cust.city || '—'}
                             </div>
                           </td>
                           <td className="py-3 px-3.5">
@@ -926,16 +1092,20 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-3.5">
-                            {cust.approvalStatus === 'pending' || (cust.status === 'inactive' && cust.approvalStatus !== 'rejected') ? (
+                            {cust.isArchived ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold">
+                                Archived
+                              </span>
+                            ) : cust.approvalStatus === 'pending' || (cust.status === 'inactive' && cust.approvalStatus !== 'rejected') ? (
                               <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
                                 Pending Approval
                               </span>
                             ) : cust.status === 'suspended' ? (
-                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded bg-orange-50 text-orange-800 border border-orange-200 text-[10px] font-bold">
                                 Suspended
                               </span>
                             ) : cust.approvalStatus === 'rejected' ? (
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10px] font-bold">
                                 Rejected
                               </span>
                             ) : (
@@ -959,33 +1129,36 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 onClick={() => setSelectedCustomerDetails(cust)}
-                                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+                                className="px-2.5 py-1 bg-white hover:bg-[#efebe0] text-[#143f2c] border border-[#d8d1c2] rounded-lg text-xs font-semibold cursor-pointer"
                               >
                                 Profile
                               </button>
-                              {cust.approvalStatus === 'pending' ? (
+                              {cust.approvalStatus === 'pending' || cust.approvalStatus === 'rejected' ? (
                                 <button
+                                  disabled={isProcessingApproval === cust.id}
                                   onClick={() => handleApprove(cust)}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
                                 >
                                   Approve
                                 </button>
                               ) : cust.status === 'suspended' ? (
                                 <button
+                                  disabled={isProcessingApproval === cust.id}
                                   onClick={() => handleReactivate(cust)}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
                                 >
                                   Reactivate
                                 </button>
-                              ) : (
+                              ) : !cust.isArchived ? (
                                 <button
+                                  disabled={isProcessingApproval === cust.id}
                                   onClick={() => handleSuspend(cust)}
-                                  className="px-2 py-1 text-slate-400 hover:text-rose-600 text-xs font-semibold cursor-pointer"
+                                  className="px-2 py-1 text-orange-700 hover:text-rose-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
                                   title="Suspend account"
                                 >
                                   Suspend
                                 </button>
-                              )}
+                              ) : null}
                             </div>
                           </td>
                         </tr>
@@ -1292,35 +1465,40 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             })()}
 
             {/* Quick Actions */}
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-              <div className="flex items-center gap-2">
-                {selectedCustomerDetails.approvalStatus === 'pending' ? (
+            <div className="flex items-center justify-between pt-2 border-t border-[#d8d1c2]">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedCustomerDetails.approvalStatus === 'pending' ||
+                selectedCustomerDetails.approvalStatus === 'rejected' ? (
                   <button
+                    disabled={isProcessingApproval === selectedCustomerDetails.id}
                     onClick={() => {
                       handleApprove(selectedCustomerDetails);
                       setSelectedCustomerDetails(null);
                     }}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     Approve Customer
                   </button>
                 ) : selectedCustomerDetails.status === 'suspended' ? (
                   <button
+                    disabled={isProcessingApproval === selectedCustomerDetails.id}
                     onClick={() => {
                       handleReactivate(selectedCustomerDetails);
                       setSelectedCustomerDetails(null);
                     }}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     Reactivate Account
                   </button>
                 ) : (
                   <button
+                    disabled={isProcessingApproval === selectedCustomerDetails.id}
                     onClick={() => {
-                      handleSuspend(selectedCustomerDetails);
+                      const target = selectedCustomerDetails;
                       setSelectedCustomerDetails(null);
+                      handleSuspend(target);
                     }}
-                    className="px-4 py-2 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold cursor-pointer"
+                    className="px-4 py-2 bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     Suspend Access
                   </button>
@@ -1357,6 +1535,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             </div>
 
             <form onSubmit={handleSavePayment} className="space-y-3.5 text-xs">
+              {payModalError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{payModalError}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   Payment Amount (NPR) *
@@ -1368,7 +1553,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   max={paymentTargetSale.grandTotal}
                   value={payAmountInput}
                   onChange={(e) => setPayAmountInput(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono text-slate-900 focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono text-slate-900 focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
                 />
               </div>
 
@@ -1379,7 +1564,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 <select
                   value={payMethodInput}
                   onChange={(e) => setPayMethodInput(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
                 >
                   <option value="fonepay_qr">Fonepay QR (Confirmed Scan)</option>
                   <option value="bank_transfer">Bank Transfer / ConnectIPS</option>
@@ -1398,7 +1583,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   value={payRefInput}
                   onChange={(e) => setPayRefInput(e.target.value)}
                   placeholder="e.g. FONEPAY-982312 or CIPS-004812"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
                 />
               </div>
 
@@ -1411,7 +1596,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   value={payNotesInput}
                   onChange={(e) => setPayNotesInput(e.target.value)}
                   placeholder="e.g. Received partial 50% advance for festive consignment"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 focus:outline-none"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
                 />
               </div>
 
@@ -1426,12 +1611,83 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 <button
                   type="submit"
                   disabled={isSubmittingPay}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs disabled:opacity-50"
+                  className="px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs disabled:opacity-50"
                 >
                   {isSubmittingPay ? 'Recording...' : 'Confirm & Save Payment'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: In-App Reject / Suspend Confirmation (Replaces window.prompt/window.confirm) */}
+      {customerLifecycleModal && (
+        <div className="fixed inset-0 z-[60] bg-[#143f2c]/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#d8d1c2]">
+            <div className="flex items-start justify-between border-b border-[#d8d1c2] pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#143f2c]">
+                  {customerLifecycleModal.action === 'reject'
+                    ? 'Reject Customer Registration'
+                    : 'Suspend Customer Account'}
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {customerLifecycleModal.customer.name} ({customerLifecycleModal.customer.serialNumber || '—'})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomerLifecycleModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {customerLifecycleModal.action === 'reject' ? (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  Rejection Reason (Recorded in Audit Log)
+                </label>
+                <input
+                  type="text"
+                  value={rejectReasonInput}
+                  onChange={(e) => setRejectReasonInput(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-[#d8d1c2] rounded-xl text-slate-900 focus:ring-2 focus:ring-[#143f2c] focus:outline-none"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600">
+                Suspending this account immediately revokes Store Portal sign-in and checkout access without deleting any ledger history. You can reactivate it at any time.
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#d8d1c2]">
+              <button
+                type="button"
+                onClick={() => setCustomerLifecycleModal(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingApproval === customerLifecycleModal.customer.id}
+                onClick={executeConfirmedCustomerLifecycle}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
+                  customerLifecycleModal.action === 'reject'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-orange-600 hover:bg-orange-700'
+                }`}
+              >
+                {isProcessingApproval === customerLifecycleModal.customer.id
+                  ? 'Updating...'
+                  : customerLifecycleModal.action === 'reject'
+                  ? 'Confirm Rejection'
+                  : 'Confirm Suspend'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -155,15 +155,18 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
             return (
               <div
                 key={item.id}
-                className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
+                className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs hover:border-slate-300 transition-colors flex flex-col justify-between"
               >
                 <div>
                   {/* Image banner */}
-                  <div className="relative aspect-4/3 bg-slate-100 overflow-hidden">
+                  <div className="relative aspect-[3/4] bg-[#efebe0] overflow-hidden">
                     <img
-                      src={item.imageUrl || prod?.imageUrl || 'https://images.unsplash.com/photo-1594938298603-c8148c4dae35?w=600&auto=format&fit=crop&q=80'}
+                      src={item.imageUrl || prod?.imageUrl || '/images/catalogue/eleva_model_hero.jpg'}
                       alt={item.productName}
-                      className="w-full h-full object-cover"
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-top"
                     />
                     <button
                       onClick={() => handleRemove(item.id)}
