@@ -13,6 +13,79 @@ export interface CategoryPricesMap {
   cat3?: number;
 }
 
+/**
+ * Single authoritative fixed package pricing configuration (ex-GST Purchase Limit, GST separate).
+ * Source of truth shared across Admin UI, Storefront, Cart, and Order validation.
+ */
+export interface ApprovedPackagePricingSpec {
+  code: CustomerCategory;
+  name: string;
+  label: string;
+  basePurchaseLimitInr: number;
+  gstPercent: number;
+  gstAmountInr: number;
+  totalPayableInr: number;
+  commissionEligible: boolean;
+}
+
+export const APPROVED_PACKAGE_PRICING: Record<CustomerCategory, ApprovedPackagePricingSpec> = {
+  F: {
+    code: 'F',
+    name: 'Franchise',
+    label: 'F — Franchise',
+    basePurchaseLimitInr: 7000,
+    gstPercent: 0,
+    gstAmountInr: 0,
+    totalPayableInr: 7000,
+    commissionEligible: false,
+  },
+  B: {
+    code: 'B',
+    name: 'Baron',
+    label: 'B — Baron',
+    basePurchaseLimitInr: 35000,
+    gstPercent: 12,
+    gstAmountInr: 4200,
+    totalPayableInr: 39200,
+    commissionEligible: true,
+  },
+  C: {
+    code: 'C',
+    name: 'Count',
+    label: 'C — Count',
+    basePurchaseLimitInr: 101000,
+    gstPercent: 12,
+    gstAmountInr: 12120,
+    totalPayableInr: 113120,
+    commissionEligible: true,
+  },
+};
+
+export function getApprovedPackagePricing(code: CustomerCategory | string | undefined): ApprovedPackagePricingSpec {
+  const normalized = String(code || '').trim().toUpperCase() as CustomerCategory;
+  if (normalized === 'C' || normalized === 'B' || normalized === 'F') {
+    return APPROVED_PACKAGE_PRICING[normalized];
+  }
+  return APPROVED_PACKAGE_PRICING.F;
+}
+
+export function resolveMasterProductRate(product: {
+  sellingPrice?: number;
+  categoryPrices?: CategoryPricesMap | null;
+}): number {
+  const direct = Number(product.sellingPrice);
+  if (Number.isFinite(direct) && direct > 0) {
+    return Math.round(direct * 100) / 100;
+  }
+  const fallback = Number(
+    product.categoryPrices?.cat1 ||
+      product.categoryPrices?.cat2 ||
+      product.categoryPrices?.cat3 ||
+      0
+  );
+  return Number.isFinite(fallback) && fallback > 0 ? Math.round(fallback * 100) / 100 : 0;
+}
+
 export interface FuturePlanItem {
   id: string;
   title: string;
@@ -114,10 +187,9 @@ export function normalizePricingCategory(
 }
 
 /**
- * Authoritative single-category rate resolver.
- * Returns ONLY the rate belonging to the caller's assigned category — never leaks other category rates.
- * Falls back to `sellingPrice` only when that category rate is unset (undefined / null / <= 0)
- * so legacy products continue operating safely until Admin configures all 3 rates.
+ * Authoritative Master Product Rate resolver (One Product = One Master Rate).
+ * Packages (F / B / C) control Purchase Limit and Product Eligibility ONLY —
+ * never the product's selling rate. Returns the same master rate for all packages.
  */
 export function resolveCustomerCategoryRate(
   product: { sellingPrice: number; categoryPrices?: CategoryPricesMap | null },
@@ -129,53 +201,40 @@ export function resolveCustomerCategoryRate(
   isFallbackToBase: boolean;
   isMissingCategoryPrice: boolean;
 } {
-  const rawCategoryRate = product.categoryPrices?.[pricingCategory];
-  const numericRate = Number(rawCategoryRate);
-  if (Number.isFinite(numericRate) && numericRate > 0) {
-    return {
-      price: Math.round(numericRate * 100) / 100,
-      categoryKey: pricingCategory,
-      categoryLabel: getPricingCategoryLabel(pricingCategory),
-      isFallbackToBase: false,
-      isMissingCategoryPrice: false,
-    };
-  }
-  const basePrice = Math.max(0, Number(product.sellingPrice) || 0);
+  const masterPrice = resolveMasterProductRate(product);
   return {
-    price: Math.round(basePrice * 100) / 100,
+    price: masterPrice,
     categoryKey: pricingCategory,
-    categoryLabel: getPricingCategoryLabel(pricingCategory),
-    isFallbackToBase: true,
-    isMissingCategoryPrice: true,
+    categoryLabel: 'Master Rate',
+    isFallbackToBase: false,
+    isMissingCategoryPrice: masterPrice <= 0,
   };
 }
 
 /**
- * Strict order-time category rate validator.
- * Blocks ordering if the assigned category rate is missing or <= 0.
- * Never falls back silently to retail sellingPrice.
+ * Strict order-time master rate validator.
+ * Blocks ordering if the product's authoritative master selling rate is missing or <= 0.
  */
 export function requireStrictCustomerCategoryRate(
-  product: { name?: string; sku?: string; categoryPrices?: CategoryPricesMap | null },
+  product: { name?: string; sku?: string; sellingPrice?: number; categoryPrices?: CategoryPricesMap | null },
   pricingCategory: PricingCategoryKey
 ):
   | { ok: true; price: number; categoryKey: PricingCategoryKey; categoryLabel: string }
   | { ok: false; code: 'CATEGORY_PRICE_NOT_CONFIGURED'; error: string } {
-  const rawCategoryRate = product.categoryPrices?.[pricingCategory];
-  const numericRate = Number(rawCategoryRate);
-  if (!Number.isFinite(numericRate) || numericRate <= 0) {
+  const masterPrice = resolveMasterProductRate(product);
+  if (!Number.isFinite(masterPrice) || masterPrice <= 0) {
     const label = product.name || product.sku || 'Product';
     return {
       ok: false,
       code: 'CATEGORY_PRICE_NOT_CONFIGURED',
-      error: `Category pricing (${getPricingCategoryLabel(pricingCategory)}) is missing or zero for "${label}". Order blocked — retail price fallback is disabled.`,
+      error: `Master selling rate is missing or zero for "${label}". Configure the product master rate before ordering.`,
     };
   }
   return {
     ok: true,
-    price: Math.round(numericRate * 100) / 100,
+    price: masterPrice,
     categoryKey: pricingCategory,
-    categoryLabel: getPricingCategoryLabel(pricingCategory),
+    categoryLabel: 'Master Rate',
   };
 }
 
@@ -248,9 +307,9 @@ export const DEFAULT_PUBLIC_FAQS: PublicWebsiteFaqItem[] = [
   },
   {
     id: 'faq-packages',
-    question: 'What is the difference between a Package and a Pricing Category?',
+    question: 'Do different packages have different product prices?',
     answer:
-      'A Package determines your approved membership and purchase eligibility. A Pricing Category determines the wholesale rates you are authorized to view and use. These are separate account settings.',
+      'No. Every product has one unified Master Selling Rate across all packages (F — Franchise, B — Baron, and C — Count). Your package determines your approved Purchase Limit (₹7,000, ₹35,000, or ₹1,01,000 ex-GST) and product eligibility.',
     category: '02 — Packages & Pricing',
     isPublished: true,
     sortOrder: 4,
@@ -259,7 +318,7 @@ export const DEFAULT_PUBLIC_FAQS: PublicWebsiteFaqItem[] = [
     id: 'faq-pricing',
     question: 'Why are wholesale prices not visible to everyone?',
     answer:
-      'Our wholesale pricing is intended for authorized trade partners. After signing in, you can view the prices applicable to your assigned Pricing Category.',
+      'Our wholesale pricing is intended for authorized trade partners. After signing in, you can view the unified master product rate along with your available purchase entitlement.',
     category: '02 — Packages & Pricing',
     isPublished: true,
     sortOrder: 5,

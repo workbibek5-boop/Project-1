@@ -11,7 +11,7 @@
  */
 
 import { Pool } from 'pg';
-import type { PoolConfig } from 'pg';
+import type { PoolClient, PoolConfig } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from './schema.ts';
@@ -72,8 +72,12 @@ export function resolvePostgresConnectionConfig(
         database: sqlDbName,
         ssl: parseSslOption(env.SQL_SSL, isUnixSocket),
         max: maxPool,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 10000,
+        maxLifetimeSeconds: 180,
+        allowExitOnIdle: true,
+        connectionTimeoutMillis: 10000,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 5000,
       },
     };
   }
@@ -89,13 +93,41 @@ export function resolvePostgresConnectionConfig(
         connectionString: databaseUrl,
         ssl: parseSslOption(env.SQL_SSL, isUnixSocket),
         max: maxPool,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 10000,
+        maxLifetimeSeconds: 180,
+        allowExitOnIdle: true,
+        connectionTimeoutMillis: 10000,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 5000,
       },
     };
   }
 
   return null;
+}
+
+function isTransientDisconnectError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code ?? '');
+  if (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    code === '08003' ||
+    code === '08006'
+  ) {
+    return true;
+  }
+  const msg = String((err as { message?: unknown }).message ?? '').toLowerCase();
+  return (
+    msg.includes('connection terminated unexpectedly') ||
+    msg.includes('connection terminated due to connection timeout') ||
+    msg.includes('server closed the connection unexpectedly') ||
+    msg.includes('socket hang up')
+  );
 }
 
 let cachedPool: Pool | null = null;
@@ -107,7 +139,38 @@ export function getPgPool(): Pool | null {
   const resolved = resolvePostgresConnectionConfig();
   if (!resolved) return null;
 
-  cachedPool = new Pool(resolved.poolConfig);
+  const pool = new Pool(resolved.poolConfig);
+  const guardedClients = new WeakSet<PoolClient>();
+
+  pool.on('error', (err) => {
+    if (isTransientDisconnectError(err)) {
+      // Expected when Cloud SQL scale-to-zero or an upstream proxy closes an idle socket.
+      // pg discards the client automatically and opens a fresh socket on the next query.
+      return;
+    }
+    console.error(
+      '[postgres-pool] Unexpected PostgreSQL pool error:',
+      err instanceof Error ? err.message : String(err)
+    );
+  });
+
+  pool.on('connect', (client) => {
+    if (guardedClients.has(client)) return;
+    guardedClients.add(client);
+    client.on('error', (err) => {
+      if (isTransientDisconnectError(err)) {
+        // Guard listener stays attached to prevent unhandled 'error' event crashes
+        // without emitting duplicate error logs for normal idle disconnects.
+        return;
+      }
+      console.error(
+        '[postgres-client] Unexpected PostgreSQL client stream error:',
+        err instanceof Error ? err.message : String(err)
+      );
+    });
+  });
+
+  cachedPool = pool;
   cachedMode = resolved.mode;
   return cachedPool;
 }
@@ -144,7 +207,13 @@ export async function checkPostgresHealth(): Promise<PostgresHealthResult> {
 
   const startedAt = Date.now();
   try {
-    await pool.query('SELECT 1 AS ok');
+    try {
+      await pool.query('SELECT 1 AS ok');
+    } catch (firstErr) {
+      if (!isTransientDisconnectError(firstErr)) throw firstErr;
+      // Retry once with a fresh connection after a transient idle socket drop.
+      await pool.query('SELECT 1 AS ok');
+    }
     return {
       status: 'ok',
       configured: true,

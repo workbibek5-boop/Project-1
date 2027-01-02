@@ -22,6 +22,7 @@ import {
   ArrowRight,
   ShieldCheck,
 } from 'lucide-react';
+import { ButtonToProgress, ProgressButtonStatus, TabPillGuide } from '../common/ElevaInteractions';
 
 export const NewsAndContactSection: React.FC = () => {
   const { settings, saveTradeInquiry } = useClothingWholesale();
@@ -42,6 +43,8 @@ export const NewsAndContactSection: React.FC = () => {
   const [savedInquiryRef, setSavedInquiryRef] = useState<string | null>(null);
   const [inquiryError, setInquiryError] = useState<string | null>(null);
   const [isSavingInquiry, setIsSavingInquiry] = useState(false);
+  const [inquiryBtnStatus, setInquiryBtnStatus] = useState<ProgressButtonStatus>('idle');
+  const inquiryInFlightRef = React.useRef(false);
 
   // Business contact data directly from admin-configured settings
   const configuredEmail = settings.email || companySettings.supportEmail || 'sales@example.com';
@@ -71,8 +74,11 @@ export const NewsAndContactSection: React.FC = () => {
 
   const handleSubmitInquiry = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inquiryInFlightRef.current) return;
+    inquiryInFlightRef.current = true;
     setInquiryError(null);
     setIsSavingInquiry(true);
+    setInquiryBtnStatus('loading');
     try {
       const res = await saveTradeInquiry({
         businessName: inquiryForm.businessName,
@@ -83,14 +89,18 @@ export const NewsAndContactSection: React.FC = () => {
       });
       if (!res.success) {
         setInquiryError(res.error || 'Could not save inquiry. Please check required fields.');
+        setInquiryBtnStatus('error');
       } else {
         setSavedInquiryRef(res.inquiry?.inquiryNumber || null);
+        setInquiryBtnStatus('success');
         setSubmitted(true);
       }
     } catch (err: any) {
       setInquiryError(err?.message || 'Failed to save inquiry.');
+      setInquiryBtnStatus('error');
     } finally {
       setIsSavingInquiry(false);
+      inquiryInFlightRef.current = false;
     }
   };
 
@@ -137,25 +147,19 @@ export const NewsAndContactSection: React.FC = () => {
       </div>
 
       {/* 2. Sub-view Filter Pills */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-3 overflow-x-auto scrollbar-thin">
-        {[
-          { id: 'all', label: 'All Updates' },
-          { id: 'announcements', label: 'Official Announcements' },
-          { id: 'plans', label: 'Upcoming Plans & Roadmap' },
-          { id: 'contact', label: 'Office Coordinates & Desk' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === tab.id
-                ? 'bg-slate-900 text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="border-b border-slate-200 pb-3">
+        <TabPillGuide<'all' | 'announcements' | 'plans' | 'contact'>
+          ariaLabel="News and contact sections"
+          variant="cream"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { id: 'all', label: 'All Updates' },
+            { id: 'announcements', label: 'Official Announcements' },
+            { id: 'plans', label: 'Upcoming Plans & Roadmap' },
+            { id: 'contact', label: 'Office Coordinates & Desk' },
+          ]}
+        />
       </div>
 
       {/* 3. Section: Announcements */}
@@ -477,14 +481,18 @@ export const NewsAndContactSection: React.FC = () => {
                     <p className="text-[11px] text-slate-500">
                       Our desk will respond with wholesale catalog rates within 1 business day.
                     </p>
-                    <button
+                    <ButtonToProgress
                       type="submit"
+                      status={inquiryBtnStatus}
                       disabled={isSavingInquiry}
-                      className="w-full sm:w-auto px-6 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{isSavingInquiry ? 'Saving Inquiry...' : 'Submit Inquiry'}</span>
-                    </button>
+                      label="Submit Inquiry"
+                      loadingLabel="Saving Inquiry…"
+                      successLabel="Inquiry Saved"
+                      errorLabel="Fix & Retry"
+                      icon={<Send className="w-3.5 h-3.5 shrink-0" />}
+                      tone="forest"
+                      className="w-full sm:w-auto"
+                    />
                   </div>
                 </form>
               )}

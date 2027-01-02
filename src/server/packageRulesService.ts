@@ -46,15 +46,15 @@ export const APPROVED_PACKAGE_DEFAULTS: Record<AuthoritativePkgCode, ApprovedPac
   C: {
     packageCode: 'C',
     name: 'Count (Package C)',
-    version: 2,
-    effectiveDate: '2026-12-30',
-    basePricePaise: 10100000, // ₹1,01,000.00
-    gstPercentBps: 0, // Pending package-specific GST confirmation
-    gstAmountPaise: 0,
-    customerPaymentPaise: 10100000,
-    purchaseLimitPaise: 2525000, // ₹25,250.00 Product Entitlement (25%, separate from cash/token)
+    version: 3,
+    effectiveDate: '2026-12-31',
+    basePricePaise: 10100000, // ₹1,01,000.00 (Purchase Limit, GST-exclusive)
+    gstPercentBps: 1200, // 12% GST
+    gstAmountPaise: 1212000, // ₹12,120.00 GST
+    customerPaymentPaise: 11312000, // ₹1,13,120.00 Invoice Total
+    purchaseLimitPaise: 10100000, // ₹1,01,000.00 Purchase Limit (separate from GST)
     directIncomePaise: 1791000, // ₹17,910.00
-    gstConfirmationStatus: 'pending_confirmation',
+    gstConfirmationStatus: 'confirmed',
     matrixEligible: true,
     commissionLockedUntilPremium: false,
     source: 'approved_default',
@@ -62,15 +62,15 @@ export const APPROVED_PACKAGE_DEFAULTS: Record<AuthoritativePkgCode, ApprovedPac
   B: {
     packageCode: 'B',
     name: 'Baron (Package B)',
-    version: 2,
-    effectiveDate: '2026-12-30',
-    basePricePaise: 3500000, // ₹35,000.00
-    gstPercentBps: 0, // Pending package-specific GST confirmation
-    gstAmountPaise: 0,
-    customerPaymentPaise: 3500000,
-    purchaseLimitPaise: 875000, // ₹8,750.00 Product Entitlement (25%, separate from cash/token)
+    version: 3,
+    effectiveDate: '2026-12-31',
+    basePricePaise: 3500000, // ₹35,000.00 (Purchase Limit, GST-exclusive)
+    gstPercentBps: 1200, // 12% GST
+    gstAmountPaise: 420000, // ₹4,200.00 GST
+    customerPaymentPaise: 3920000, // ₹39,200.00 Invoice Total
+    purchaseLimitPaise: 3500000, // ₹35,000.00 Purchase Limit (separate from GST)
     directIncomePaise: 620644, // ₹6,206.44
-    gstConfirmationStatus: 'pending_confirmation',
+    gstConfirmationStatus: 'confirmed',
     matrixEligible: true,
     commissionLockedUntilPremium: false,
     source: 'approved_default',
@@ -78,15 +78,15 @@ export const APPROVED_PACKAGE_DEFAULTS: Record<AuthoritativePkgCode, ApprovedPac
   F: {
     packageCode: 'F',
     name: 'Franchise (Package F)',
-    version: 2,
-    effectiveDate: '2026-12-30',
-    basePricePaise: 700000, // ₹7,000.00
-    gstPercentBps: 0,
+    version: 3,
+    effectiveDate: '2026-12-31',
+    basePricePaise: 700000, // ₹7,000.00 (Purchase Limit, GST-exclusive)
+    gstPercentBps: 0, // 0% GST
     gstAmountPaise: 0,
-    customerPaymentPaise: 700000,
-    purchaseLimitPaise: 0, // ₹0.00 Product Entitlement
+    customerPaymentPaise: 700000, // ₹7,000.00 Invoice Total
+    purchaseLimitPaise: 700000, // ₹7,000.00 Purchase Limit (separate from GST)
     directIncomePaise: 0, // ₹0.00
-    gstConfirmationStatus: 'pending_confirmation',
+    gstConfirmationStatus: 'confirmed',
     matrixEligible: false,
     commissionLockedUntilPremium: true,
     source: 'approved_default',

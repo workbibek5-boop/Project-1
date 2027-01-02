@@ -41,6 +41,7 @@ import {
   Globe,
   ShoppingCart,
   Package,
+  GraduationCap,
 } from 'lucide-react';
 
 interface AppSidebarProps {
@@ -184,7 +185,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           {/* Close button on mobile */}
           <button
             onClick={onCloseMobile}
-            className="p-2 text-[#efebe0]/80 hover:text-white rounded-md md:hidden cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#efebe0]/80 hover:text-white hover:bg-white/10 rounded-lg md:hidden cursor-pointer"
             aria-label="Close sidebar"
           >
             <X className="w-4 h-4" />
@@ -213,16 +214,16 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       onSelectTab(item.id);
                       onCloseMobile();
                     }}
-                    className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors cursor-pointer text-left ${
+                    className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-lg transition-colors cursor-pointer text-left ${
                       isActive
-                        ? 'bg-[#c6a87b] text-[#143f2c] font-semibold shadow-2xs'
-                        : 'text-[#efebe0]/80 hover:bg-white/10 hover:text-white'
+                        ? 'bg-[#c6a87b] text-[#143f2c] font-semibold'
+                        : 'text-[#efebe0]/85 hover:bg-white/10 hover:text-white'
                     }`}
                     title={isCollapsed ? item.label : undefined}
                   >
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-white' : 'text-[#efebe0]/80'
+                        isActive ? 'text-[#143f2c]' : 'text-[#c6a87b]'
                       }`}
                     />
                     {!isCollapsed && (
@@ -263,16 +264,16 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                         onSelectPublicView?.(item.id);
                         onCloseMobile();
                       }}
-                      className={`w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl transition-colors cursor-pointer text-left ${
+                      className={`w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-lg transition-colors cursor-pointer text-left ${
                         isActive
                           ? 'bg-[#c6a87b] text-[#143f2c] font-semibold'
-                          : 'text-[#efebe0]/80 hover:bg-white/10 hover:text-white'
+                          : 'text-[#efebe0]/85 hover:bg-white/10 hover:text-white'
                       }`}
                       title={isCollapsed ? item.label : undefined}
                     >
                       <Icon
                         className={`w-3.5 h-3.5 shrink-0 ${
-                          isActive ? 'text-white' : 'text-[#efebe0]/70'
+                          isActive ? 'text-[#143f2c]' : 'text-[#c6a87b]/90'
                         }`}
                       />
                       {!isCollapsed && (
@@ -305,6 +306,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     { group: 'purchases_suppliers', sub: 'purchases', label: 'Inventory & Alerts', icon: Boxes },
                     { group: 'website_plans', label: 'Website & Future Plans', icon: Globe },
                     { group: 'reports', label: 'Reports & Settings', icon: TrendingUp },
+                    { group: 'training_center', label: 'Training Center', icon: GraduationCap },
                   ].map((item) => {
                     const Icon = item.icon;
                     const active =
@@ -321,10 +323,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                           onSelectTab('admin_portal', item.group, item.sub);
                           onCloseMobile();
                         }}
-                        className={`w-full min-h-[36px] flex items-center gap-2.5 px-3 py-1.5 rounded-xl transition-colors cursor-pointer text-left ${
+                        className={`w-full min-h-[38px] flex items-center gap-2.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-left ${
                           active
                             ? 'bg-[#c6a87b] text-[#143f2c] font-semibold'
-                            : 'text-[#efebe0]/80 hover:bg-white/10 hover:text-white'
+                            : 'text-[#efebe0]/85 hover:bg-white/10 hover:text-white'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5 shrink-0" />

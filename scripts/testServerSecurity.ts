@@ -705,6 +705,63 @@ class TestTransactionalStore implements AuthoritativeBackendStore {
     return { ok: true, status: 200, data: sanitizeAccount(acc) };
   }
 
+  async getAdminAccountSecurityOverview(accountId: string) {
+    const acc = this.accounts.get(accountId);
+    if (!acc || acc.role !== 'admin') return null;
+    return {
+      account: sanitizeAccount(acc),
+      passwordUpdatedAt: acc.updatedAt ?? null,
+      history: [],
+    };
+  }
+
+  async checkAdminUserNumberAvailability(candidateUserNumber: string, excludeAccountId: string) {
+    const normalized = candidateUserNumber.trim().toUpperCase();
+    for (const acc of this.accounts.values()) {
+      if (acc.userNumber.trim().toUpperCase() === normalized) {
+        return { normalized, available: acc.id === excludeAccountId, isCurrent: acc.id === excludeAccountId };
+      }
+    }
+    return { normalized, available: true, isCurrent: false };
+  }
+
+  async updateAdminUserNumberInPlace(params: {
+    accountId: string;
+    newUserNumber: string;
+    actorId: string;
+  }): Promise<StoreActionResult<{ account: ServerAccount; previousUserNumber: string; revokedSessionCount: number }>> {
+    const normalizedNew = params.newUserNumber.trim().toUpperCase();
+    const acc = this.accounts.get(params.accountId);
+    if (!acc || acc.role !== 'admin') {
+      return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Admin account not found.' };
+    }
+    if (acc.userNumber.trim().toUpperCase() === normalizedNew) {
+      return { ok: false, status: 400, code: 'USER_ID_UNCHANGED', error: 'Unchanged.' };
+    }
+    for (const other of this.accounts.values()) {
+      if (other.id !== acc.id && other.userNumber.trim().toUpperCase() === normalizedNew) {
+        return { ok: false, status: 409, code: 'USER_ID_ALREADY_EXISTS', error: 'Duplicate.' };
+      }
+    }
+    const previousUserNumber = acc.userNumber;
+    acc.userNumber = normalizedNew;
+    acc.updatedAt = new Date().toISOString();
+    await this.revokeAllSessionsForAccount(acc.id);
+    return { ok: true, status: 200, data: { account: { ...acc }, previousUserNumber, revokedSessionCount: 0 } };
+  }
+
+  async issueAdminRecoveryChallenge() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+
+  async verifyAdminRecoveryChallenge() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+
+  async completeOwnerAuthorizedAdminReset() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+
   async createSession(params: {
     accountId: string;
     role: ServerRole;

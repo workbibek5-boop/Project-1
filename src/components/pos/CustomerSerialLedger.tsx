@@ -171,14 +171,14 @@ export const CustomerSerialLedger: React.FC = () => {
 
   // Category spending limit
   const categoryLimit = useMemo(() => {
-    if (!activeCustomer) return 200000;
+    if (!activeCustomer) return 101000;
     const cat = activeCustomer.category;
     if (activeCustomer.categoryLimitNpr) return activeCustomer.categoryLimitNpr;
     if (settings.cbfAmounts && settings.cbfAmounts[cat] !== undefined && settings.cbfAmounts[cat] !== null) {
       return settings.cbfAmounts[cat]!;
     }
-    const defaultLimits = { C: 200000, B: 75000, F: 35000 };
-    return defaultLimits[cat] || 200000;
+    const defaultLimits = { C: 101000, B: 35000, F: 7000 };
+    return defaultLimits[cat] || 101000;
   }, [activeCustomer, settings]);
 
   const remainingCategoryAllowance = Math.max(0, categoryLimit - totalOutstandingNpr);

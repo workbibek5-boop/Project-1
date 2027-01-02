@@ -34,6 +34,7 @@ import {
   Calculator,
   CalendarClock,
   CheckCircle2,
+  Eye,
   PackageCheck,
   Plus,
   RefreshCw,
@@ -41,6 +42,7 @@ import {
   Shirt,
   Trash2,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 
 type OpsTab = 'engine_calc' | 'gpg_benefit' | 'monthly_tokens' | 'package_products';
@@ -77,15 +79,32 @@ interface LocalMonthlyRunEntry {
 
 interface PackageProductBundleRow {
   id: string;
+  bundleName?: string;
   packageCode: AuthPackageCode;
+  assignedCustomerId?: string;
   productId: string;
   productName: string;
   sku: string;
   size: string;
   colour: string;
   quantityPcs: number;
+  unitRate?: number;
+  gstPercent?: number;
+  isActive?: boolean;
   status: 'pending' | 'issued';
 }
+
+const PACKAGE_BASE_LIMIT_INR: Record<AuthPackageCode, number> = {
+  C: 101000,
+  B: 35000,
+  F: 7000,
+};
+
+const PACKAGE_DEFAULT_GST_PCT: Record<AuthPackageCode, number> = {
+  C: 12,
+  B: 12,
+  F: 0,
+};
 
 const DEFAULT_SENIORS: SeniorOverrideCandidate[] = [
   { accountId: 'SR-001', label: 'Senior A (Active & Present)', isSeniorS: true, isActive: true, isPresent: true },
@@ -117,7 +136,10 @@ export const AuthoritativeOperationsPanel: React.FC<AuthoritativeOperationsPanel
   monthKey,
 }) => {
   const { customers, products } = useClothingWholesale();
-  const catalogSource = products.length > 0 ? products : INITIAL_CLOTHING_PRODUCTS;
+  const catalogSource = useMemo(
+    () => (products.length > 0 ? products : INITIAL_CLOTHING_PRODUCTS).filter((p) => p.isActive !== false),
+    [products]
+  );
 
   const [tab, setTab] = useState<OpsTab>('engine_calc');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -373,59 +395,135 @@ export const AuthoritativeOperationsPanel: React.FC<AuthoritativeOperationsPanel
   // TAB 4: Package Product Quantities (Pcs, Size, Colour, SKU)
   // ---------------------------------------------------------------------------
   const [bundles, setBundles] = useState<PackageProductBundleRow[]>(() =>
-    readJson<PackageProductBundleRow[]>(bundlesStorageKey, [
-      {
-        id: 'bnd-c-1',
-        packageCode: 'C',
-        productId: INITIAL_CLOTHING_PRODUCTS[0].id,
-        productName: INITIAL_CLOTHING_PRODUCTS[0].name,
-        sku: INITIAL_CLOTHING_PRODUCTS[0].sku,
-        size: '40',
-        colour: 'Charcoal Grey',
-        quantityPcs: 2,
-        status: 'pending',
-      },
-      {
-        id: 'bnd-b-1',
-        packageCode: 'B',
-        productId: INITIAL_CLOTHING_PRODUCTS[3].id,
-        productName: INITIAL_CLOTHING_PRODUCTS[3].name,
-        sku: INITIAL_CLOTHING_PRODUCTS[3].sku,
-        size: '40',
-        colour: 'Ivory White',
-        quantityPcs: 2,
-        status: 'pending',
-      },
-    ])
+    readJson<PackageProductBundleRow[]>(bundlesStorageKey, [])
   );
   const [bundlePkg, setBundlePkg] = useState<AuthPackageCode>('C');
+  const [bundleName, setBundleName] = useState<string>('');
+  const [bundleCustomerId, setBundleCustomerId] = useState<string>('');
   const [bundleProductId, setBundleProductId] = useState<string>(catalogSource[0]?.id || '');
   const [bundleSize, setBundleSize] = useState<string>('40');
-  const [bundleColour, setBundleColour] = useState<string>('Forest Green');
+  const [bundleColour, setBundleColour] = useState<string>('');
   const [bundleQty, setBundleQty] = useState<number>(1);
+  const [bundleRate, setBundleRate] = useState<string>('');
+  const [bundleGstPct, setBundleGstPct] = useState<number>(12);
+  const [bundleActive, setBundleActive] = useState<boolean>(true);
+  const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
+  const [previewBundleKey, setPreviewBundleKey] = useState<string | null>(null);
+
+  const selectedCatalogProduct = catalogSource.find((p) => p.id === bundleProductId);
+
+  const handleSelectBundleProduct = (nextProdId: string) => {
+    setBundleProductId(nextProdId);
+    const prod = catalogSource.find((p) => p.id === nextProdId);
+    if (prod) {
+      const realRate =
+        prod.sellingPrice && prod.sellingPrice > 0
+          ? prod.sellingPrice
+          : prod.categoryPrices?.cat1 || prod.categoryPrices?.cat2 || prod.categoryPrices?.cat3 || 0;
+      setBundleRate(realRate > 0 ? String(realRate) : '');
+    } else {
+      setBundleRate('');
+    }
+  };
 
   const saveBundles = (next: PackageProductBundleRow[]) => {
     setBundles(next);
     safeStorage.setItem(bundlesStorageKey, JSON.stringify(next));
   };
 
+  const resetBundleForm = () => {
+    setEditingBundleId(null);
+    setBundleName('');
+    setBundleCustomerId('');
+    setBundleSize('40');
+    setBundleColour('');
+    setBundleQty(1);
+    setBundleRate('');
+    setBundleGstPct(PACKAGE_DEFAULT_GST_PCT[bundlePkg]);
+    setBundleActive(true);
+  };
+
   const handleAddBundleRow = () => {
     const prod = catalogSource.find((p) => p.id === bundleProductId);
-    if (!prod) return;
+    if (!prod) {
+      setNotice({ type: 'err', text: 'Select an existing catalogue product first. No dummy products are allowed.' });
+      return;
+    }
+    const parsedRate = Number(bundleRate);
+    if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+      setNotice({ type: 'err', text: 'Enter a valid individual unit rate (₹ > 0, excluding GST).' });
+      return;
+    }
+    const qty = Math.max(1, Math.round(Number(bundleQty) || 1));
+    const gstPct = Math.max(0, Number(bundleGstPct) || 0);
     const row: PackageProductBundleRow = {
-      id: `bnd-${Date.now()}`,
+      id: editingBundleId || `bnd-${Date.now()}`,
+      bundleName: bundleName.trim() || `Package ${bundlePkg} Bundle`,
       packageCode: bundlePkg,
+      assignedCustomerId: bundleCustomerId.trim() || undefined,
       productId: prod.id,
       productName: prod.name,
       sku: prod.sku,
       size: bundleSize.trim() || 'Free',
       colour: bundleColour.trim() || 'Standard',
-      quantityPcs: Math.max(1, Math.round(bundleQty)),
-      status: 'pending',
+      quantityPcs: qty,
+      unitRate: parsedRate,
+      gstPercent: gstPct,
+      isActive: bundleActive,
+      status: editingBundleId
+        ? bundles.find((b) => b.id === editingBundleId)?.status || 'pending'
+        : 'pending',
     };
-    saveBundles([row, ...bundles]);
-    setNotice({ type: 'ok', text: `Added ${row.quantityPcs} pc(s) of ${row.sku} to Package ${bundlePkg} entitlement list.` });
+    const next = editingBundleId
+      ? bundles.map((b) => (b.id === editingBundleId ? row : b))
+      : [row, ...bundles];
+    saveBundles(next);
+    const baseTotal = qty * parsedRate;
+    const gstAmt = Math.round(baseTotal * gstPct) / 100;
+    const invoiceTotal = baseTotal + gstAmt;
+    setNotice({
+      type: 'ok',
+      text: `${editingBundleId ? 'Updated' : 'Added'} ${qty} pc(s) of ${row.sku} @ ₹${parsedRate.toLocaleString('en-IN')} (Base ₹${baseTotal.toLocaleString('en-IN')} + ${gstPct}% GST ₹${gstAmt.toLocaleString('en-IN')} = ₹${invoiceTotal.toLocaleString('en-IN')}) for Package ${bundlePkg}.`,
+    });
+    resetBundleForm();
   };
+
+  const handleEditBundleRow = (row: PackageProductBundleRow) => {
+    setEditingBundleId(row.id);
+    setBundleName(row.bundleName || '');
+    setBundlePkg(row.packageCode);
+    setBundleCustomerId(row.assignedCustomerId || '');
+    setBundleProductId(row.productId);
+    setBundleSize(row.size);
+    setBundleColour(row.colour);
+    setBundleQty(row.quantityPcs);
+    setBundleRate(row.unitRate !== undefined ? String(row.unitRate) : '');
+    setBundleGstPct(row.gstPercent ?? PACKAGE_DEFAULT_GST_PCT[row.packageCode]);
+    setBundleActive(row.isActive !== false);
+  };
+
+  const packageBundleTotals = useMemo(() => {
+    const map: Record<AuthPackageCode, { pcs: number; totalInr: number; gstInr: number; activeCount: number }> = {
+      C: { pcs: 0, totalInr: 0, gstInr: 0, activeCount: 0 },
+      B: { pcs: 0, totalInr: 0, gstInr: 0, activeCount: 0 },
+      F: { pcs: 0, totalInr: 0, gstInr: 0, activeCount: 0 },
+    };
+    for (const row of bundles) {
+      if (row.isActive === false) continue;
+      const base = row.quantityPcs * (row.unitRate || 0);
+      const gstPct = row.gstPercent ?? PACKAGE_DEFAULT_GST_PCT[row.packageCode];
+      map[row.packageCode].pcs += row.quantityPcs;
+      map[row.packageCode].totalInr += base;
+      map[row.packageCode].gstInr += Math.round(base * gstPct) / 100;
+      map[row.packageCode].activeCount += 1;
+    }
+    return map;
+  }, [bundles]);
+
+  const previewRows = useMemo(() => {
+    if (!previewBundleKey) return [];
+    return bundles.filter((b) => `${b.packageCode}::${b.bundleName || `Package ${b.packageCode}`}` === previewBundleKey);
+  }, [bundles, previewBundleKey]);
 
   const monthGpgRows = gpgEntries.filter((e) => e.monthKey === monthKey);
 
@@ -1130,21 +1228,28 @@ export const AuthoritativeOperationsPanel: React.FC<AuthoritativeOperationsPanel
                 <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Package</label>
                 <select
                   value={bundlePkg}
-                  onChange={(e) => setBundlePkg(e.target.value as AuthPackageCode)}
+                  onChange={(e) => {
+                    const nextPkg = e.target.value as AuthPackageCode;
+                    setBundlePkg(nextPkg);
+                    setBundleGstPct(PACKAGE_DEFAULT_GST_PCT[nextPkg]);
+                  }}
                   className="w-full px-3 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg font-bold"
                 >
-                  <option value="C">Category C (₹25,250)</option>
-                  <option value="B">Category B (25% = ₹8,750)</option>
-                  <option value="F">Category F (0% = ₹0)</option>
+                  <option value="C">C / Count (₹1,01,000 + 12% GST)</option>
+                  <option value="B">B / Baron (₹35,000 + 12% GST)</option>
+                  <option value="F">F / Franchise (₹7,000 + 0% GST)</option>
                 </select>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Product</label>
                 <select
                   value={bundleProductId}
-                  onChange={(e) => setBundleProductId(e.target.value)}
+                  onChange={(e) => handleSelectBundleProduct(e.target.value)}
                   className="w-full px-3 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg"
                 >
+                  <option value="">
+                    {catalogSource.length === 0 ? 'No active catalogue products — add real products first' : 'Select real catalogue product…'}
+                  </option>
                   {catalogSource.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.sku} · {p.name}
@@ -1170,78 +1275,375 @@ export const AuthoritativeOperationsPanel: React.FC<AuthoritativeOperationsPanel
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Qty (Pcs)</label>
+                <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Qty / Rate (₹ ex-GST)</label>
+                <div className="flex gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    value={bundleQty}
+                    onChange={(e) => setBundleQty(Number(e.target.value))}
+                    placeholder="Qty"
+                    className="w-2/5 px-2 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg font-mono tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={bundleRate}
+                    onChange={(e) => setBundleRate(e.target.value)}
+                    placeholder="Rate ₹"
+                    className="w-3/5 px-2 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddBundleRow}
+                  disabled={catalogSource.length === 0}
+                  className="flex-1 min-h-[38px] px-4 py-2 bg-[#143f2c] disabled:bg-slate-400 text-[#efebe0] font-bold rounded-lg cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {editingBundleId ? 'Update' : 'Add Item'}
+                </button>
+                {editingBundleId && (
+                  <button
+                    type="button"
+                    onClick={resetBundleForm}
+                    className="min-h-[38px] px-3 py-2 border border-[#d8d1c2] text-[#143f2c] font-semibold rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3 pt-3 border-t border-[#d8d1c2]/70">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Bundle Name</label>
                 <input
-                  type="number"
-                  min={1}
-                  value={bundleQty}
-                  onChange={(e) => setBundleQty(Number(e.target.value))}
-                  className="w-full px-3 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg font-mono tabular-nums"
+                  value={bundleName}
+                  onChange={(e) => setBundleName(e.target.value)}
+                  placeholder={`e.g. Package ${bundlePkg} Seasonal Assortment`}
+                  className="w-full px-3 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg"
                 />
               </div>
-              <button
-                type="button"
-                onClick={handleAddBundleRow}
-                className="min-h-[38px] px-4 py-2 bg-[#143f2c] text-[#efebe0] font-bold rounded-lg cursor-pointer"
-              >
-                Add Item
-              </button>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Assign to Customer (Optional)</label>
+                <select
+                  value={bundleCustomerId}
+                  onChange={(e) => setBundleCustomerId(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg"
+                >
+                  <option value="">All eligible Package {bundlePkg} customers</option>
+                  {customers
+                    .filter((c) => c.category === bundlePkg)
+                    .map((c) => (
+                      <option key={c.id} value={c.serialNumber || c.id}>
+                        {c.serialNumber || c.id} · {c.businessName || c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <div className="w-1/2">
+                  <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">GST %</label>
+                  <select
+                    value={bundleGstPct}
+                    onChange={(e) => setBundleGstPct(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 bg-[#f7f4ec] border border-[#d8d1c2] rounded-lg font-mono"
+                  >
+                    <option value={0}>0% (F)</option>
+                    <option value={5}>5%</option>
+                    <option value={12}>12% (C/B)</option>
+                    <option value={18}>18%</option>
+                  </select>
+                </div>
+                <div className="w-1/2">
+                  <label className="block text-[11px] font-semibold text-[#143f2c] mb-1">Visibility</label>
+                  <button
+                    type="button"
+                    onClick={() => setBundleActive((v) => !v)}
+                    className={`w-full px-2.5 py-2 rounded-lg font-bold border cursor-pointer ${
+                      bundleActive
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-slate-100 border-slate-300 text-slate-600'
+                    }`}
+                  >
+                    {bundleActive ? 'Active' : 'Inactive'}
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-end">
+                {(() => {
+                  const base = Math.max(1, Math.round(Number(bundleQty) || 1)) * (Number(bundleRate) || 0);
+                  const gst = Math.round(base * bundleGstPct) / 100;
+                  const finalInv = base + gst;
+                  return (
+                    <div className="w-full px-3 py-2 rounded-lg bg-[#efebe0] border border-[#c6a87b]/40 text-[11px] text-[#143f2c] space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>Base (ex-GST):</span>
+                        <strong className="font-mono tabular-nums">₹{base.toLocaleString('en-IN')}</strong>
+                      </div>
+                      <div className="flex justify-between text-[10px] text-[#143f2c]/75">
+                        <span>GST ({bundleGstPct}%) / Invoice:</span>
+                        <strong className="font-mono tabular-nums">
+                          ₹{gst.toLocaleString('en-IN')} / ₹{finalInv.toLocaleString('en-IN')}
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
+
+            {selectedCatalogProduct && (
+              <p className="text-[11px] text-[#143f2c]/70 mt-2">
+                Selected live stock: <strong className="font-mono tabular-nums">{selectedCatalogProduct.totalStock} {selectedCatalogProduct.unit}</strong> · GST is calculated separately and does not consume Purchase Limit.
+              </p>
+            )}
+          </div>
+
+          {/* Package Limit vs Bundle Totals Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {(['C', 'B', 'F'] as AuthPackageCode[]).map((code) => {
+              const limit = PACKAGE_BASE_LIMIT_INR[code];
+              const used = packageBundleTotals[code];
+              const remaining = limit - used.totalInr;
+              const invoiceTotal = used.totalInr + used.gstInr;
+              const label = code === 'C' ? 'Count' : code === 'B' ? 'Baron' : 'Franchise';
+              return (
+                <div key={code} className="bg-white border border-[#d8d1c2] rounded-xl p-3 space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <strong className="text-[#143f2c]">{code} / {label}</strong>
+                    <span className="font-mono tabular-nums text-[#143f2c]/75">Limit ₹{limit.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-xs font-mono tabular-nums">
+                    <span className="font-bold text-[#143f2c]">₹{used.totalInr.toLocaleString('en-IN')}</span>
+                    <span className={`text-[11px] ${remaining < 0 ? 'text-rose-700 font-bold' : 'text-emerald-800'}`}>
+                      {remaining < 0 ? `Over ₹${Math.abs(remaining).toLocaleString('en-IN')}` : `Left ₹${remaining.toLocaleString('en-IN')}`}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {used.pcs} active pc(s) · GST ₹{used.gstInr.toLocaleString('en-IN')} · Final ₹{invoiceTotal.toLocaleString('en-IN')}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="bg-white border border-[#d8d1c2] rounded-2xl p-4 overflow-x-auto">
-            <table className="w-full text-[11px] border-collapse">
-              <thead>
-                <tr className="bg-[#efebe0] text-[#143f2c] text-left">
-                  <th className="p-2">Package</th>
-                  <th className="p-2">SKU</th>
-                  <th className="p-2">Product</th>
-                  <th className="p-2">Size / Colour</th>
-                  <th className="p-2 text-right">Pcs</th>
-                  <th className="p-2">Status</th>
-                  <th className="p-2 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bundles.map((row) => (
-                  <tr key={row.id} className="border-b border-slate-100">
-                    <td className="p-2 font-mono font-bold">Cat {row.packageCode}</td>
-                    <td className="p-2 font-mono">{row.sku}</td>
-                    <td className="p-2 font-semibold text-[#143f2c]">{row.productName}</td>
-                    <td className="p-2">{row.size} / {row.colour}</td>
-                    <td className="p-2 text-right font-mono tabular-nums font-bold">{row.quantityPcs}</td>
-                    <td className="p-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          saveBundles(
-                            bundles.map((b) =>
-                              b.id === row.id ? { ...b, status: b.status === 'issued' ? 'pending' : 'issued' } : b
-                            )
-                          )
-                        }
-                        className={`underline font-bold cursor-pointer ${
-                          row.status === 'issued' ? 'text-emerald-800' : 'text-amber-800'
-                        }`}
-                      >
-                        {row.status === 'issued' ? 'Issued' : 'Pending'}
-                      </button>
-                    </td>
-                    <td className="p-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => saveBundles(bundles.filter((b) => b.id !== row.id))}
-                        className="text-rose-700 hover:text-rose-900 cursor-pointer"
-                        title="Remove row"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 inline" />
-                      </button>
-                    </td>
+            {bundles.length === 0 ? (
+              <p className="text-center text-xs text-slate-500 py-6">
+                No product bundles saved yet. Add real products from Admin → Products, then build and assign bundles here.
+              </p>
+            ) : (
+              <table className="w-full text-[11px] border-collapse">
+                <thead>
+                  <tr className="bg-[#efebe0] text-[#143f2c] text-left">
+                    <th className="p-2">Bundle</th>
+                    <th className="p-2">Pkg / Customer</th>
+                    <th className="p-2">SKU · Product</th>
+                    <th className="p-2">Size / Colour</th>
+                    <th className="p-2 text-right">Pcs</th>
+                    <th className="p-2 text-right">Base (₹)</th>
+                    <th className="p-2 text-right">GST</th>
+                    <th className="p-2 text-right">Final (₹)</th>
+                    <th className="p-2">Active</th>
+                    <th className="p-2">Dispatch</th>
+                    <th className="p-2 text-right">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {bundles.map((row) => {
+                    const rate = row.unitRate || 0;
+                    const lineTotal = row.quantityPcs * rate;
+                    const gstPct = row.gstPercent ?? PACKAGE_DEFAULT_GST_PCT[row.packageCode];
+                    const gstAmt = Math.round(lineTotal * gstPct) / 100;
+                    const finalAmt = lineTotal + gstAmt;
+                    const active = row.isActive !== false;
+                    const bKey = `${row.packageCode}::${row.bundleName || `Package ${row.packageCode}`}`;
+                    return (
+                      <tr key={row.id} className={`border-b border-slate-100 ${active ? '' : 'opacity-55 bg-slate-50/70'}`}>
+                        <td className="p-2 font-semibold text-[#143f2c]">{row.bundleName || `Package ${row.packageCode}`}</td>
+                        <td className="p-2 font-mono">
+                          <span className="font-bold">{row.packageCode}</span>
+                          {row.assignedCustomerId && <span className="block text-[10px] text-slate-500">{row.assignedCustomerId}</span>}
+                        </td>
+                        <td className="p-2">
+                          <span className="font-mono text-[10px] text-slate-500 block">{row.sku}</span>
+                          <span className="font-semibold text-[#143f2c]">{row.productName}</span>
+                        </td>
+                        <td className="p-2">{row.size} / {row.colour}</td>
+                        <td className="p-2 text-right font-mono tabular-nums font-bold">{row.quantityPcs}</td>
+                        <td className="p-2 text-right font-mono tabular-nums">₹{lineTotal.toLocaleString('en-IN')}</td>
+                        <td className="p-2 text-right font-mono tabular-nums text-slate-600">{gstPct}%</td>
+                        <td className="p-2 text-right font-mono tabular-nums font-bold text-[#143f2c]">₹{finalAmt.toLocaleString('en-IN')}</td>
+                        <td className="p-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              saveBundles(
+                                bundles.map((b) =>
+                                  b.id === row.id ? { ...b, isActive: b.isActive === false ? true : false } : b
+                                )
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded font-bold text-[10px] cursor-pointer ${
+                              active
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-slate-200 text-slate-700 border border-slate-300'
+                            }`}
+                          >
+                            {active ? 'Active' : 'Inactive'}
+                          </button>
+                        </td>
+                        <td className="p-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              saveBundles(
+                                bundles.map((b) =>
+                                  b.id === row.id ? { ...b, status: b.status === 'issued' ? 'pending' : 'issued' } : b
+                                )
+                              )
+                            }
+                            className={`underline font-bold cursor-pointer ${
+                              row.status === 'issued' ? 'text-emerald-800' : 'text-amber-800'
+                            }`}
+                          >
+                            {row.status === 'issued' ? 'Issued' : 'Pending'}
+                          </button>
+                        </td>
+                        <td className="p-2 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewBundleKey(bKey)}
+                            className="text-[#143f2c] hover:underline font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                            title="Customer-facing preview"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Preview</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditBundleRow(row)}
+                            className="text-[#143f2c] hover:underline font-semibold cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveBundles(bundles.filter((b) => b.id !== row.id))}
+                            className="text-rose-700 hover:text-rose-900 cursor-pointer"
+                            title="Remove row"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 inline" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
+
+          {/* Customer-Facing Bundle Preview Modal */}
+          {previewBundleKey && previewRows.length > 0 && (() => {
+            const first = previewRows[0];
+            const visibleRows = previewRows.filter((r) => r.isActive !== false);
+            const activeSub = visibleRows.reduce((s, r) => s + r.quantityPcs * (r.unitRate || 0), 0);
+            const activeGst = visibleRows.reduce((s, r) => {
+              const b = r.quantityPcs * (r.unitRate || 0);
+              const pct = r.gstPercent ?? PACKAGE_DEFAULT_GST_PCT[r.packageCode];
+              return s + Math.round(b * pct) / 100;
+            }, 0);
+            const pkgLimit = PACKAGE_BASE_LIMIT_INR[first.packageCode];
+            const pkgLabel = first.packageCode === 'C' ? 'Count' : first.packageCode === 'B' ? 'Baron' : 'Franchise';
+            return (
+              <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+                <div className="bg-[#efebe0] border border-[#c6a87b] rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+                  <div className="flex items-start justify-between gap-3 border-b border-[#d8d1c2] pb-3">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-[#143f2c]/70">
+                        Customer-Facing Bundle Preview
+                      </p>
+                      <h4 className="text-lg font-bold text-[#143f2c]">
+                        {first.bundleName || `Package ${first.packageCode} Bundle`}
+                      </h4>
+                      <p className="text-[11px] text-[#143f2c]/75">
+                        Package {first.packageCode} / {pkgLabel} (Limit ₹{pkgLimit.toLocaleString('en-IN')})
+                        {first.assignedCustomerId ? ` · Assigned to ${first.assignedCustomerId}` : ' · All eligible members'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewBundleKey(null)}
+                      className="p-1.5 rounded-lg border border-[#d8d1c2] bg-white text-[#143f2c] cursor-pointer"
+                      aria-label="Close preview"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {visibleRows.length === 0 ? (
+                    <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                      All items in this bundle are currently marked Inactive and hidden from customers.
+                    </p>
+                  ) : (
+                    <div className="bg-white border border-[#d8d1c2] rounded-xl overflow-x-auto">
+                      <table className="w-full text-[11px] border-collapse">
+                        <thead>
+                          <tr className="bg-[#143f2c] text-[#efebe0] text-left">
+                            <th className="p-2.5">Product</th>
+                            <th className="p-2.5">Spec</th>
+                            <th className="p-2.5 text-right">Qty</th>
+                            <th className="p-2.5 text-right">Rate (ex-GST)</th>
+                            <th className="p-2.5 text-right">GST %</th>
+                            <th className="p-2.5 text-right">Line Total</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleRows.map((r) => {
+                            const b = r.quantityPcs * (r.unitRate || 0);
+                            const pct = r.gstPercent ?? PACKAGE_DEFAULT_GST_PCT[r.packageCode];
+                            return (
+                              <tr key={r.id} className="border-b border-slate-100">
+                                <td className="p-2.5 font-semibold text-[#143f2c]">
+                                  {r.productName}
+                                  <span className="block font-mono text-[10px] text-slate-500">{r.sku}</span>
+                                </td>
+                                <td className="p-2.5 text-slate-600">{r.size} / {r.colour}</td>
+                                <td className="p-2.5 text-right font-mono tabular-nums">{r.quantityPcs}</td>
+                                <td className="p-2.5 text-right font-mono tabular-nums">₹{(r.unitRate || 0).toLocaleString('en-IN')}</td>
+                                <td className="p-2.5 text-right font-mono tabular-nums">{pct}%</td>
+                                <td className="p-2.5 text-right font-mono tabular-nums font-bold text-[#143f2c]">₹{b.toLocaleString('en-IN')}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  <div className="bg-white border border-[#d8d1c2] rounded-xl p-4 space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Products Subtotal (ex-GST · counts against Purchase Limit)</span>
+                      <strong className="font-mono tabular-nums text-[#143f2c]">₹{activeSub.toLocaleString('en-IN')}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">GST (billed separately from Purchase Limit)</span>
+                      <strong className="font-mono tabular-nums text-[#143f2c]">₹{activeGst.toLocaleString('en-IN')}</strong>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-[#d8d1c2] text-sm">
+                      <strong className="text-[#143f2c]">Final Bundle Invoice Price</strong>
+                      <strong className="font-mono tabular-nums text-[#143f2c]">₹{(activeSub + activeGst).toLocaleString('en-IN')}</strong>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

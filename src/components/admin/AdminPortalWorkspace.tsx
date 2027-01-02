@@ -111,6 +111,9 @@ const HowItWorksBilingual = lazyWithRetry(() =>
 const RealPayoutsManager = lazyWithRetry(() =>
   import('./RealPayoutsManager').then((m) => ({ default: m.RealPayoutsManager }))
 );
+const AdminTrainingCenter = lazyWithRetry(() =>
+  import('./AdminTrainingCenter').then((m) => ({ default: m.AdminTrainingCenter }))
+);
 import {
   LayoutDashboard,
   Receipt,
@@ -138,6 +141,7 @@ import {
   Presentation,
   Globe,
   Layers,
+  GraduationCap,
 } from 'lucide-react';
 
 export type AdminMainGroup =
@@ -156,6 +160,7 @@ export type AdminMainGroup =
   | 'store_income_hub'
   | 'reports'
   | 'settings_more'
+  | 'training_center'
   | 'orders'
   | 'customers'
   | 'accounts_expenses';
@@ -175,7 +180,8 @@ export type CanonicalAdminGroup =
   | 'website_plans'
   | 'store_income_hub'
   | 'reports'
-  | 'settings_more';
+  | 'settings_more'
+  | 'training_center';
 
 const normalizeAdminGroup = (group: AdminMainGroup): CanonicalAdminGroup => {
   if (group === 'orders' || group === 'customers') return 'store_customers';
@@ -384,6 +390,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
         icon: TrendingUp,
         matchGroups: ['reports', 'settings_more'],
       },
+      { id: 'training_center', label: 'Training Center', icon: GraduationCap },
     ],
     [pendingCustomerCount, pendingOrdersCount, lowStockCount]
   );
@@ -406,14 +413,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
         </span>
       </div>
 
-      {/* Primary 8-Group Admin Navigation Header */}
-      <div className="bg-white border border-[#d8d1c2] rounded-2xl p-2 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin py-0.5">
+      {/* Primary Admin Navigation Bar */}
+      <div className="bg-white border border-[#d8d1c2] rounded-xl p-2 flex flex-col md:flex-row md:items-center justify-between gap-2.5 print:hidden">
+        <div className="flex items-center gap-1 overflow-x-auto eleva-no-scrollbar py-0.5">
           <button
             type="button"
             onClick={handleBack}
             disabled={!canGoBack}
-            className={`min-h-[44px] flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
+            className={`min-h-[42px] flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
               canGoBack
                 ? 'bg-[#efebe0] hover:bg-[#c6a87b]/25 text-[#143f2c] border-[#d8d1c2]'
                 : 'bg-white text-slate-300 border-slate-100 cursor-not-allowed opacity-40'
@@ -440,22 +447,22 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
                 key={`${g.id}-${g.subView || 'main'}`}
                 type="button"
                 onClick={() => navigateToGroup(g.id, g.subView)}
-                className={`min-h-[44px] flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'bg-[#143f2c] text-white shadow-xs'
-                    : 'text-[#26364A] hover:text-[#143f2c] hover:bg-[#efebe0]'
+                    ? 'bg-[#143f2c] text-[#efebe0]'
+                    : 'text-[#1f2d27] hover:text-[#143f2c] hover:bg-[#efebe0]'
                 }`}
               >
                 <Icon
                   className={`w-4 h-4 ${
-                    isActive ? 'text-[#efebe0]' : 'text-[#143f2c]'
+                    isActive ? 'text-[#c6a87b]' : 'text-[#143f2c]'
                   }`}
                 />
                 <span>{g.label}</span>
 
                 {g.badge && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                       g.badgeColor || 'bg-slate-200 text-slate-800'
                     }`}
                   >
@@ -472,10 +479,10 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => navigateToGroup('sales_pos', 'pos')}
-            className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#c6a87b] hover:bg-[#143f2c] text-[#143f2c] hover:text-[#efebe0] font-bold text-xs rounded-xl transition-colors cursor-pointer shadow-xs"
+            className="min-h-[42px] flex items-center gap-1.5 px-4 py-2 bg-[#c6a87b] hover:bg-[#143f2c] text-[#143f2c] hover:text-[#efebe0] font-bold text-xs rounded-lg transition-colors cursor-pointer"
             title="Open Cash Billing POS Terminal (POS-MAIN-01)"
           >
-            <Receipt className="w-3.5 h-3.5 text-[#efebe0]" />
+            <Receipt className="w-3.5 h-3.5" />
             <span>POS Counter</span>
           </button>
         </div>
@@ -483,14 +490,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 2: STORE & CUSTOMERS Sub-navigation */}
       {activeGroup === 'store_customers' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => setCustomersSubView('directory')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               customersSubView === 'directory'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Users className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -507,8 +514,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setCustomersSubView('orders')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               customersSubView === 'orders'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <ShoppingCart className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -525,8 +532,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setCustomersSubView('logins')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               customersSubView === 'logins'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <KeyRound className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -538,8 +545,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setCustomersSubView('employees')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               customersSubView === 'employees'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Users className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -550,14 +557,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 3: PRODUCTS & INVENTORY Sub-navigation */}
       {activeGroup === 'products_inventory' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => setProductsSubView('matrix')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               productsSubView === 'matrix'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Boxes className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -569,8 +576,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setProductsSubView('catalog')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               productsSubView === 'catalog'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Package className="w-3.5 h-3.5 text-emerald-600" />
@@ -582,8 +589,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setProductsSubView('categories')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               productsSubView === 'categories'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <FolderTree className="w-3.5 h-3.5 text-slate-600" />
@@ -595,8 +602,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setProductsSubView('collections')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               productsSubView === 'collections'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 text-purple-600" />
@@ -607,14 +614,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 4: PURCHASES & SUPPLIERS Sub-navigation */}
       {activeGroup === 'purchases_suppliers' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => setPurchasesSubView('purchases')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               purchasesSubView === 'purchases'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Truck className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -626,8 +633,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setPurchasesSubView('suppliers')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               purchasesSubView === 'suppliers'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Users className="w-3.5 h-3.5 text-slate-600" />
@@ -638,14 +645,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 5: SALES & POS Sub-navigation */}
       {activeGroup === 'sales_pos' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => setSalesSubView('pos')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               salesSubView === 'pos'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Receipt className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -657,8 +664,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setSalesSubView('history')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               salesSubView === 'history'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <History className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -670,8 +677,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setSalesSubView('workstations')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               salesSubView === 'workstations'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <MonitorCheck className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -681,7 +688,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => navigateToGroup('accounts_payments', 'ledger')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#26364A] hover:text-[#143f2c]"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#1f2d27] hover:text-[#143f2c]"
           >
             <Landmark className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Customer Ledger & Payments</span>
@@ -690,7 +697,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => navigateToGroup('accounting', 'dashboard')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#26364A] hover:text-[#143f2c]"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#1f2d27] hover:text-[#143f2c]"
           >
             <Calculator className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Accounting & GST</span>
@@ -700,11 +707,11 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 6: ACCOUNTS & PAYMENTS Sub-navigation */}
       {activeGroup === 'accounts_payments' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => navigateToGroup('sales_pos', 'pos')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#26364A] hover:text-[#143f2c]"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#1f2d27] hover:text-[#143f2c]"
           >
             <Receipt className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Cash Billing POS</span>
@@ -715,8 +722,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setAccountsSubView('ledger')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               accountsSubView === 'ledger'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <FileText className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -728,8 +735,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setAccountsSubView('expenses')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               accountsSubView === 'expenses'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <DollarSign className="w-3.5 h-3.5 text-rose-600" />
@@ -741,8 +748,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setAccountsSubView('real_payouts')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               accountsSubView === 'real_payouts'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Landmark className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -752,7 +759,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => navigateToGroup('accounting', 'dashboard')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#26364A] hover:text-[#143f2c]"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#1f2d27] hover:text-[#143f2c]"
           >
             <Calculator className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Accounting & GST</span>
@@ -762,7 +769,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Unified Switcher: Matrix & Commission */}
       {(activeGroup === 'matrix_management' || activeGroup === 'commission_engine' || activeGroup === 'presentation_portal') && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => {
@@ -772,8 +779,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && !showIncomeGpgPanel && matrixExtraPanel === 'none'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Network className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -788,8 +795,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && matrixExtraPanel === 'wizard'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Users className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -804,8 +811,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && matrixExtraPanel === 'diagram_import'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <FolderTree className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -820,8 +827,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && matrixExtraPanel === 'upgrade'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Layers className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -836,8 +843,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && showIncomeGpgPanel
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Calculator className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -852,8 +859,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'matrix_management' && matrixExtraPanel === 'live_batches'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Database className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -868,8 +875,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'commission_engine'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Sliders className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -884,8 +891,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             }}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeGroup === 'presentation_portal'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Presentation className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -896,11 +903,11 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Unified Switcher: Reports & Settings */}
       {activeGroup === 'reports' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => navigateToGroup('reports')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap bg-white text-[#143f2c] font-bold shadow-2xs"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap bg-white text-[#143f2c] font-bold"
           >
             <TrendingUp className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Business Reports & Exports</span>
@@ -908,7 +915,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => navigateToGroup('settings_more', 'general')}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#26364A] hover:text-[#143f2c]"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap text-[#1f2d27] hover:text-[#143f2c]"
           >
             <Settings className="w-3.5 h-3.5 text-[#143f2c]" />
             <span>Company Settings, Backups & Diagnostics</span>
@@ -918,14 +925,14 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
 
       {/* Group 8: SETTINGS & MORE Sub-navigation */}
       {activeGroup === 'settings_more' && (
-        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-xl p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto">
+        <div className="bg-[#efebe0] border border-[#d8d1c2] rounded-lg p-1.5 flex items-center gap-1.5 text-xs font-medium overflow-x-auto eleva-no-scrollbar">
           <button
             type="button"
             onClick={() => setSettingsSubView('general')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               settingsSubView === 'general'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Settings className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -937,8 +944,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setSettingsSubView('diagnostics')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               settingsSubView === 'diagnostics'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <Database className="w-3.5 h-3.5 text-[#143f2c]" />
@@ -950,8 +957,8 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             onClick={() => setSettingsSubView('audit')}
             className={`min-h-[40px] px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               settingsSubView === 'audit'
-                ? 'bg-white text-[#143f2c] font-bold shadow-2xs'
-                : 'text-[#26364A] hover:text-[#143f2c]'
+                ? 'bg-white text-[#143f2c] font-bold'
+                : 'text-[#1f2d27] hover:text-[#143f2c]'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
@@ -964,7 +971,7 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
       <ModuleErrorBoundary fallbackLabel="Admin module could not load">
         <Suspense
           fallback={
-            <div className="bg-white border border-[#d8d1c2] rounded-2xl p-8 text-center shadow-2xs">
+            <div className="eleva-card p-8 text-center">
               <div className="w-7 h-7 border-2 border-[#143f2c]/20 border-t-[#143f2c] rounded-full animate-spin mx-auto mb-2.5" />
               <p className="text-xs font-semibold text-[#143f2c]">Loading Admin module...</p>
             </div>
@@ -1131,6 +1138,9 @@ export const AdminPortalWorkspace: React.FC<AdminPortalWorkspaceProps> = ({
             )}
           </>
         )}
+
+        {/* GROUP 11: ADMIN TRAINING CENTER */}
+        {activeGroup === 'training_center' && <AdminTrainingCenter />}
         </Suspense>
       </ModuleErrorBoundary>
     </div>

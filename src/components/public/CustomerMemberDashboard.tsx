@@ -187,7 +187,7 @@ export const CustomerMemberDashboard: React.FC<CustomerMemberDashboardProps> = (
       let directGrossP = 0;
       let rebateGrossP = 0;
       let otherGrossP = 0;
-      const lvlGrossP = { l1: 0, l2: 0, l3: 0, l4: 0, l5: 0 };
+      const lvlGrossP = { l1: 0, l2: 0, l3: 0, l4: 0, l5: 0, l6: 0 };
 
       for (const c of ownComms) {
         const tag = String(c.commissionSourceTag || c.commissionType || '').toLowerCase();
@@ -206,6 +206,8 @@ export const CustomerMemberDashboard: React.FC<CustomerMemberDashboardProps> = (
           lvlGrossP.l4 += grossP;
         } else if (c.matrixLevel === 5 || tag.includes('lvl_5') || tag.includes('level_5')) {
           lvlGrossP.l5 += grossP;
+        } else if (c.matrixLevel === 6 || tag.includes('lvl_6') || tag.includes('level_6')) {
+          lvlGrossP.l6 += grossP;
         } else if (!tag.includes('binary') && !tag.includes('gpg')) {
           otherGrossP += grossP;
         }
@@ -247,6 +249,7 @@ export const CustomerMemberDashboard: React.FC<CustomerMemberDashboardProps> = (
         monthKey: currentMonthKey,
         directGrossPaise: directGrossP,
         levelGrossPaise: lvlGrossP,
+        enableL6: lvlGrossP.l6 > 0,
         wholeTeamBvPaise: teamP,
         wholeTeamFundingApproved: false,
         rebateGrossPaise: rebateGrossP,

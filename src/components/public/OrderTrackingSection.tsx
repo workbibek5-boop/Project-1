@@ -22,6 +22,7 @@ import {
   Calendar,
   X,
 } from 'lucide-react';
+import { ButtonToProgress, ProgressButtonStatus } from '../common/ElevaInteractions';
 
 interface OrderTrackingSectionProps {
   currentUser: SerialUserAccount | null;
@@ -140,27 +141,37 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
   const [guestOrderResult, setGuestOrderResult] = useState<CentralOrder | null>(null);
   const [guestLookupError, setGuestLookupError] = useState<string | null>(null);
   const [isSearchingGuest, setIsSearchingGuest] = useState(false);
+  const [guestBtnStatus, setGuestBtnStatus] = useState<ProgressButtonStatus>('idle');
+  const guestInFlightRef = React.useRef(false);
 
   const handleGuestLookup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (guestInFlightRef.current) return;
     setGuestLookupError(null);
     if (!guestOrderNumber.trim() || !guestPhone.trim()) {
       setGuestLookupError('Please enter both Order Number and Registered Contact Phone.');
+      setGuestBtnStatus('error');
       return;
     }
+    guestInFlightRef.current = true;
     setIsSearchingGuest(true);
+    setGuestBtnStatus('loading');
     try {
       const order = await clothingDb.getGuestOrderWithVerification(guestOrderNumber, guestPhone);
       if (order) {
+        setGuestBtnStatus('success');
         setGuestOrderResult(order);
         setSelectedOrder(order);
       } else {
+        setGuestBtnStatus('error');
         setGuestLookupError('No matching order found. Please verify the order number and registered phone.');
       }
     } catch {
+      setGuestBtnStatus('error');
       setGuestLookupError('Error looking up order. Please try again.');
     } finally {
       setIsSearchingGuest(false);
+      guestInFlightRef.current = false;
     }
   };
 
@@ -228,13 +239,18 @@ export const OrderTrackingSection: React.FC<OrderTrackingSectionProps> = ({
               />
             </div>
 
-            <button
+            <ButtonToProgress
               type="submit"
+              status={guestBtnStatus}
               disabled={isSearchingGuest}
-              className="w-full min-h-[44px] py-2.5 bg-[#143f2c] hover:bg-[#143f2c]/90 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors cursor-pointer"
-            >
-              {isSearchingGuest ? 'Verifying Order...' : 'Verify & Track Order Status'}
-            </button>
+              label="Verify & Track Order Status"
+              loadingLabel="Verifying Order…"
+              successLabel="Order Verified"
+              errorLabel="Not Found — Retry"
+              icon={<Search className="w-3.5 h-3.5 shrink-0" />}
+              tone="forest"
+              className="w-full"
+            />
           </form>
         </div>
       </div>

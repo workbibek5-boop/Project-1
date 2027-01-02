@@ -1,6 +1,12 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * ELEVA TEXTILE PVT. LTD. — Premium Public Fashion Brand Homepage
+ * Palette: Deep Forest (#143f2c), Champagne Gold (#c6a87b), Warm Ivory (#efebe0)
+ * Display Font: Playfair Display | Body Font: Plus Jakarta Sans
+ * Drives collections directly from the authoritative 15-category taxonomy.
+ * Zero invented prices, stock, SKUs, or obsolete catalogue references.
  */
 
 import React, { useMemo, useState } from 'react';
@@ -22,14 +28,26 @@ import {
   DEFAULT_WEBSITE_CONTENT,
   PublicWebsiteFaqItem,
 } from '../../utils/categoryPricing';
+import { ALL_FASHION_CATEGORIES } from '../../data/fashionCategories';
 import qualityMillImg from '../../assets/images/eleva_quality_mill_1797677551736.jpg';
+import {
+  LiquidHeart,
+  MagneticButton,
+  OriginAwareMenu,
+  SearchExpander,
+  SkeletonImage,
+  TabPillGuide,
+  ToggleSquash,
+  VelocityTiltCard,
+} from '../common/ElevaInteractions';
 
 const ELEVA_MODEL_HERO = '/images/catalogue/eleva_model_hero.jpg';
-const ELEVA_MODEL_MENS_FORMAL = '/images/catalogue/eleva_model_mens_formal.jpg';
-const ELEVA_MODEL_WOMENS_FESTIVE = '/images/catalogue/eleva_model_womens_festive.jpg';
-const ELEVA_MODEL_WOMENS_SMART = '/images/catalogue/eleva_model_womens_smart.jpg';
 const ELEVA_MODEL_COUPLE = '/images/catalogue/eleva_model_couple.jpg';
 const ELEVA_MODEL_GROUP = '/images/catalogue/eleva_model_group.jpg';
+const MENS_THREE_PIECE = '/images/catalogue/mens_three_piece_suit.jpg';
+const WOMENS_THREE_PIECE = '/images/catalogue/womens_three_piece_suit.jpg';
+const MENS_CASUAL_TEE = '/images/catalogue/mens_casual_tshirt.jpg';
+const WOMENS_LEHENGA = '/images/catalogue/womens_bridal_lehenga.jpg';
 
 interface PublicCompanyWebsiteProps {
   onOpenCustomerLogin: () => void;
@@ -37,78 +55,9 @@ interface PublicCompanyWebsiteProps {
   onTrySamplePreview?: () => void;
 }
 
-const HOW_IT_WORKS_STEPS = [
-  {
-    step: '01',
-    title: 'Account Verification & User ID',
-    detail:
-      'Wholesale partners are verified by our Administration team and provided with an official User ID to access the authorized Store Portal.',
-  },
-  {
-    step: '02',
-    title: 'Package & Account Setup',
-    detail:
-      'Your approved membership Package and applicable account details are configured by Administration.',
-  },
-  {
-    step: '03',
-    title: 'Purchase Limit Approval',
-    detail:
-      'An authorized Purchase Limit is assigned to your account, helping you manage orders within your approved buying capacity.',
-  },
-  {
-    step: '04',
-    title: 'Secure Customer Access',
-    detail:
-      'Register using your Admin-issued User ID and your chosen password. Access is restricted to verified and approved accounts.',
-  },
-  {
-    step: '05',
-    title: 'Explore Your Wholesale Collection',
-    detail:
-      'Browse available fashion collections and view the wholesale prices applicable to your assigned Pricing Category.',
-  },
-  {
-    step: '06',
-    title: 'Submit Your Order',
-    detail:
-      'Select products, sizes, colours, and quantities, then submit your order within your available Purchase Limit.',
-  },
-  {
-    step: '07',
-    title: 'Order Review & Dispatch',
-    detail:
-      'Our team reviews order details and stock availability, prepares the applicable GST invoice, and processes approved orders for dispatch.',
-  },
-  {
-    step: '08',
-    title: 'Stock & Account Updates',
-    detail:
-      'Once dispatch is recorded, applicable stock and purchase-limit balances are updated, and available shipment details are shared with you.',
-  },
-];
-
-const TRADE_PILLARS = [
-  {
-    title: 'Verified Partner Access',
-    detail: 'Official User ID-based account access.',
-  },
-  {
-    title: 'Transparent GST Billing',
-    detail: 'Itemized wholesale billing in Indian Rupees, with applicable GST details.',
-  },
-  {
-    title: 'Product-Level Stock Management',
-    detail: 'Organized product, size, and colour availability.',
-  },
-  {
-    title: 'Category-Based Wholesale Pricing',
-    detail: 'Authorized pricing access according to your assigned account category.',
-  },
-];
-
 interface ShowcaseCollectionCard {
   department: 'men' | 'women' | 'couple' | 'group';
+  section: 'Formal' | 'Casual' | 'Ethnic' | 'Campaign';
   featured?: boolean;
   title: string;
   detail: string;
@@ -118,181 +67,185 @@ interface ShowcaseCollectionCard {
 }
 
 const FASHION_COLLECTIONS: ShowcaseCollectionCard[] = [
-  // Men's Collection (8)
-  {
-    department: 'men',
-    featured: true,
-    title: 'Men’s Formal Suits',
-    detail: 'Two-piece and three-piece deep forest green & Italian wool executive suits.',
-    image: ELEVA_MODEL_HERO,
-    alt: 'ELEVA TEXTILE approved male model wearing deep green tailored formal suit',
-    objectPosition: 'object-[70%_18%]',
-  },
-  {
-    department: 'men',
-    featured: true,
-    title: 'Men’s Blazers',
-    detail: 'Structured charcoal-navy, forest green, and tailored wool blazers.',
-    image: ELEVA_MODEL_COUPLE,
-    alt: 'ELEVA TEXTILE approved male model wearing charcoal-navy wool blazer',
-    objectPosition: 'object-[36%_15%]',
-  },
-  {
-    department: 'men',
-    title: 'Men’s Jeans',
-    detail: 'Ring-spun stretch raw indigo and jet-black denim jeans (product shoot pending).',
-    image: '/images/catalogue/mens_down_jacket.jpg',
-    alt: 'ELEVA TEXTILE men’s stretch indigo jeans',
-    objectPosition: 'object-top',
-  },
-  {
-    department: 'men',
-    featured: true,
-    title: 'Men’s Formal Shirts',
-    detail: '100% Giza combed cotton sky-blue & ivory spread-collar formal shirts.',
-    image: ELEVA_MODEL_MENS_FORMAL,
-    alt: 'ELEVA TEXTILE approved male model wearing sky-blue Giza cotton formal shirt',
-    objectPosition: 'object-[50%_15%]',
-  },
-  {
-    department: 'men',
-    title: 'Men’s Formal Trousers',
-    detail: 'Flat-front anti-crease charcoal and sand tailored office trousers.',
-    image: ELEVA_MODEL_MENS_FORMAL,
-    alt: 'ELEVA TEXTILE approved male model wearing charcoal flat-front tailored trousers',
-    objectPosition: 'object-[50%_58%]',
-  },
-  {
-    department: 'men',
-    title: 'Men’s Casual Shirts',
-    detail: 'Washed European flax linen and Oxford weekend shirts (product shoot pending).',
-    image: '/images/catalogue/eleva_showroom.jpg',
-    alt: 'ELEVA TEXTILE men’s casual linen shirts',
-    objectPosition: 'object-center',
-  },
-  {
-    department: 'men',
-    title: 'Men’s T-Shirts',
-    detail: 'Heavyweight 220 GSM combed cotton crewnecks and polos (product shoot pending).',
-    image: '/images/catalogue/mens_down_jacket.jpg',
-    alt: 'ELEVA TEXTILE men’s combed cotton t-shirts',
-    objectPosition: 'object-top',
-  },
-  {
-    department: 'men',
-    title: 'Men’s Down Jackets',
-    detail: 'Matte water-repellent insulated winter down jackets (product shoot pending).',
-    image: '/images/catalogue/mens_down_jacket.jpg',
-    alt: 'ELEVA TEXTILE men’s matte quilted down jacket',
-    objectPosition: 'object-top',
-  },
-  // Women's Collection (7)
-  {
-    department: 'women',
-    featured: true,
-    title: 'Women’s Sarees',
-    detail: 'Pure ivory & emerald Banarasi Katan silk sarees with antique gold zari.',
-    image: ELEVA_MODEL_WOMENS_FESTIVE,
-    alt: 'ELEVA TEXTILE approved female model wearing ivory and emerald Banarasi Katan silk saree',
-    objectPosition: 'object-[70%_16%]',
-  },
-  {
-    department: 'women',
-    featured: true,
-    title: 'Women’s Kurta Sets',
-    detail: 'Warm cream embroidered Chanderi silk kurta set with straight trousers.',
-    image: ELEVA_MODEL_WOMENS_SMART,
-    alt: 'ELEVA TEXTILE approved female model wearing ivory Chanderi embroidered kurta set',
-    objectPosition: 'object-[68%_15%]',
-  },
-  {
-    department: 'women',
-    title: 'Women’s Suits',
-    detail: 'Tailored festive salwar suits and contemporary formal sets (product shoot pending).',
-    image: '/images/catalogue/eleva_ethnic.jpg',
-    alt: 'ELEVA TEXTILE women’s festive suits',
-    objectPosition: 'object-top',
-  },
-  {
-    department: 'women',
-    featured: true,
-    title: 'Women’s Lehengas',
-    detail: 'Deep forest emerald velvet bridal lehenga with antique gold zardozi work.',
-    image: ELEVA_MODEL_WOMENS_FESTIVE,
-    alt: 'ELEVA TEXTILE approved female model wearing forest green velvet bridal lehenga',
-    objectPosition: 'object-[30%_16%]',
-  },
-  {
-    department: 'women',
-    title: 'Women’s Shirts',
-    detail: 'Pearl-ivory mercerized cotton-silk tailored button-down women’s shirts.',
-    image: ELEVA_MODEL_WOMENS_SMART,
-    alt: 'ELEVA TEXTILE approved female model wearing pearl-ivory tailored shirt',
-    objectPosition: 'object-[30%_15%]',
-  },
-  {
-    department: 'women',
-    title: 'Women’s Jeans',
-    detail: 'High-rise comfort-stretch indigo and jet-black denim jeans (product shoot pending).',
-    image: qualityMillImg,
-    alt: 'ELEVA TEXTILE women’s stretch denim jeans',
-    objectPosition: 'object-center',
-  },
-  {
-    department: 'women',
-    title: 'Women’s Trousers',
-    detail: 'Wide-leg deep olive and charcoal tailored formal women’s trousers.',
-    image: ELEVA_MODEL_WOMENS_SMART,
-    alt: 'ELEVA TEXTILE approved female model wearing deep olive wide-leg tailored trousers',
-    objectPosition: 'object-[30%_62%]',
-  },
-  // Couple & Group Campaigns
+  ...ALL_FASHION_CATEGORIES.map((c): ShowcaseCollectionCard => {
+    const dept = c.department === 'Men’s Collection' ? 'men' : 'women';
+    const section: ShowcaseCollectionCard['section'] =
+      c.section === 'Formal' ? 'Formal' : c.subGroup === 'Ethnic' ? 'Ethnic' : 'Casual';
+    return {
+      department: dept,
+      section,
+      featured: ['M-FRM-3PS', 'M-FRM-BLZ', 'M-CSL-PFR', 'W-FRM-3PS', 'W-ETH-SAR', 'W-ETH-LHG'].includes(c.code),
+      title: c.category,
+      detail: c.description,
+      image: c.imageUrl,
+      alt: c.alt,
+      objectPosition: c.objectPosition,
+    };
+  }),
   {
     department: 'couple',
-    featured: true,
+    section: 'Campaign',
     title: 'Coordinated Couple Collection',
-    detail: 'Matched tailored blazer & sand trousers paired with ivory silk-touch shirt & charcoal wide-leg trousers.',
+    detail: 'Matched tailored blazer & sand trousers paired with ivory formal shirt & charcoal wide-leg trousers.',
     image: ELEVA_MODEL_COUPLE,
-    alt: 'ELEVA TEXTILE approved couple wearing coordinated tailored formal wear',
+    alt: 'ELEVA TEXTILE coordinated couple wearing tailored formal wear',
     objectPosition: 'object-[50%_15%]',
   },
   {
     department: 'group',
-    featured: true,
+    section: 'Campaign',
     title: 'Signature Group Campaign',
     detail: 'Festive lehenga, forest green blazer, camel double-breasted suit, and teal pleated silk saree ensemble.',
     image: ELEVA_MODEL_GROUP,
-    alt: 'ELEVA TEXTILE approved four-model group campaign in festive and formal attire',
+    alt: 'ELEVA TEXTILE four-model group campaign in festive and formal attire',
     objectPosition: 'object-[50%_15%]',
   },
 ];
 
+const BRAND_HIGHLIGHTS = [
+  {
+    number: '01',
+    title: 'Style',
+    detail:
+      'Contemporary silhouettes spanning executive three-piece suiting, crisp everyday essentials, and ceremonial ethnic couture.',
+  },
+  {
+    number: '02',
+    title: 'Quality',
+    detail:
+      'Carefully sourced Italian wool blends, combed Giza cotton, Chanderi weaves, and structured tailoring inspected across every size run.',
+  },
+  {
+    number: '03',
+    title: 'Elegance',
+    detail:
+      'Coordinated colour stories, refined drapery, and dependable GST-compliant wholesale presentation built for modern retail partners.',
+  },
+];
+
+const ORDERING_STEPS = [
+  { step: '01', title: 'Verified Partner ID', detail: 'Receive an official User ID and approved package tier from Administration.' },
+  { step: '02', title: 'Purchase Limit Setup', detail: 'Authorized package limits (Count ₹1,01,000 · Baron ₹35,000 · Franchise ₹7,000, ex-GST) govern orders.' },
+  { step: '03', title: 'Browse & Reserve', detail: 'Explore live Men’s and Women’s collections, select size/colour variants, and submit within available limits.' },
+  { step: '04', title: 'GST Invoice & Dispatch', detail: 'Orders are reviewed against live stock, billed transparently in INR with GST, and dispatched with updates.' },
+];
+
 const NAV_LINKS = [
-  { id: 'how-it-works', label: 'How It Works' },
-  { id: 'vision-mission', label: 'Vision & Mission' },
-  { id: 'about', label: 'About' },
+  { id: 'departments', label: 'Men’s & Women’s' },
+  { id: 'highlights', label: 'Highlights' },
   { id: 'collections', label: 'Collections' },
-  { id: 'faq', label: 'FAQ' },
+  { id: 'about', label: 'About' },
   { id: 'contact', label: 'Contact' },
 ];
 
 export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
   onOpenCustomerLogin,
 }) => {
-  const { settings } = useClothingWholesale();
+  const { settings, products } = useClothingWholesale();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [collectionTab, setCollectionTab] = useState<'featured' | 'men' | 'women' | 'couple' | 'group'>('featured');
+  const [collectionTab, setCollectionTab] = useState<'men' | 'women' | 'couple' | 'group'>('men');
+  const [collectionSection, setCollectionSection] = useState<'all' | 'Formal' | 'Casual' | 'Ethnic'>('all');
+  const [collectionQuery, setCollectionQuery] = useState('');
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [savedLookbookIds, setSavedLookbookIds] = useState<string[]>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('eleva_lookbook_favourites') : null;
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [openFaqId, setOpenFaqId] = useState<string | null>(DEFAULT_PUBLIC_FAQS[0].id);
 
-  const visibleCollections = useMemo(() => {
-    if (collectionTab === 'men') return FASHION_COLLECTIONS.filter((c) => c.department === 'men');
-    if (collectionTab === 'women') return FASHION_COLLECTIONS.filter((c) => c.department === 'women');
-    if (collectionTab === 'couple') return FASHION_COLLECTIONS.filter((c) => c.department === 'couple');
-    if (collectionTab === 'group') return FASHION_COLLECTIONS.filter((c) => c.department === 'group');
-    return FASHION_COLLECTIONS.filter((c) => c.featured);
-  }, [collectionTab]);
+  const toggleLookbookFavourite = (id: string) => {
+    setSavedLookbookIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        window.localStorage.setItem('eleva_lookbook_favourites', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota/privacy mode failures
+      }
+      return next;
+    });
+  };
 
-  const companyName = settings.tradingName || settings.businessName || 'ELEVA TEXTILE PVT LTD';
+  const activeLiveProducts = useMemo(() => {
+    const active = (products || []).filter((p) => p.isActive !== false);
+    const featured = active.filter((p) => p.isFeatured);
+    return (featured.length > 0 ? featured : active).slice(0, 4);
+  }, [products]);
+
+  const featuredCategories = useMemo(
+    () => FASHION_COLLECTIONS.filter((c) => c.featured).slice(0, 4),
+    []
+  );
+
+  const visibleCollections = useMemo(() => {
+    const q = collectionQuery.trim().toLowerCase();
+    let pool = savedOnly
+      ? FASHION_COLLECTIONS
+      : q
+      ? FASHION_COLLECTIONS.filter((c) => c.department === 'men' || c.department === 'women')
+      : collectionTab === 'couple'
+      ? FASHION_COLLECTIONS.filter((c) => c.department === 'couple')
+      : collectionTab === 'group'
+      ? FASHION_COLLECTIONS.filter((c) => c.department === 'group')
+      : FASHION_COLLECTIONS.filter((c) => c.department === collectionTab);
+
+    if (!q && !savedOnly && (collectionTab === 'men' || collectionTab === 'women') && collectionSection !== 'all') {
+      pool = pool.filter((c) => c.section === collectionSection);
+    }
+    if (savedOnly) {
+      pool = pool.filter((c) => savedLookbookIds.includes(`${c.department}-${c.title}`));
+    }
+    if (q) {
+      pool = pool.filter(
+        (c) =>
+          c.title.toLowerCase().includes(q) ||
+          c.section.toLowerCase().includes(q) ||
+          c.detail.toLowerCase().includes(q) ||
+          c.department.toLowerCase().includes(q)
+      );
+    }
+    return pool;
+  }, [collectionTab, collectionSection, collectionQuery, savedOnly, savedLookbookIds]);
+
+  const groupedCollections = useMemo(() => {
+    if (collectionQuery.trim() || savedOnly) {
+      const label =
+        savedOnly && collectionQuery.trim()
+          ? 'Matching Saved Favourites'
+          : savedOnly
+          ? 'Saved Lookbook Favourites'
+          : 'Search Results Across Collections';
+      return visibleCollections.length > 0 ? [{ label, items: visibleCollections }] : [];
+    }
+    if (collectionTab !== 'men' && collectionTab !== 'women') {
+      return [
+        {
+          label: collectionTab === 'couple' ? 'Coordinated Couple Collection' : 'Signature Group Campaign',
+          items: visibleCollections,
+        },
+      ];
+    }
+    const order: Array<'Formal' | 'Casual' | 'Ethnic'> =
+      collectionTab === 'men' ? ['Formal', 'Casual'] : ['Formal', 'Casual', 'Ethnic'];
+    return order
+      .map((sec) => ({
+        label:
+          collectionTab === 'men'
+            ? `Men’s ${sec}`
+            : sec === 'Formal'
+            ? 'Women’s Formal'
+            : sec === 'Ethnic'
+            ? 'Women’s Ethnic'
+            : 'Women’s Casual',
+        items: visibleCollections.filter((c) => c.section === sec),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [collectionTab, visibleCollections, collectionQuery, savedOnly]);
+
+  const companyName = settings.tradingName || settings.businessName || 'ELEVA TEXTILE PVT. LTD.';
   const slogan = settings.slogan || 'Style. Quality. Elegance.';
 
   const content = useMemo(
@@ -303,7 +256,6 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
     [settings.websiteContent]
   );
 
-  // Strictly published FAQ items, grouped by category in Admin sortOrder
   const groupedFaqs = useMemo(() => {
     const source =
       settings.websiteFaqItems && settings.websiteFaqItems.length > 0
@@ -312,57 +264,46 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
     const published = [...source]
       .filter((f) => f.isPublished)
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-
     const groups: Array<{ category: string; items: PublicWebsiteFaqItem[] }> = [];
     for (const item of published) {
       const cat = item.category || 'General';
       const existing = groups.find((g) => g.category === cat);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        groups.push({ category: cat, items: [item] });
-      }
+      if (existing) existing.items.push(item);
+      else groups.push({ category: cat, items: [item] });
     }
     return groups;
   }, [settings.websiteFaqItems]);
 
   const scrollToSection = (id: string) => {
     setMobileMenuOpen(false);
-    const el = document.getElementById(id);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const jumpToCollection = (
+    dept: 'men' | 'women' | 'couple' | 'group',
+    section: 'all' | 'Formal' | 'Casual' | 'Ethnic' = 'all'
+  ) => {
+    setCollectionQuery('');
+    setSavedOnly(false);
+    setCollectionTab(dept);
+    setCollectionSection(section);
+    scrollToSection('collections');
   };
 
   return (
     <div className="min-h-screen bg-[#efebe0] text-[#143f2c] flex flex-col">
-      {/* TOP NAVIGATION BAR */}
+      {/* STRICT 3-ZONE TOP BAR CONTRACT */}
       <header className="sticky top-0 z-40 h-16 bg-[#efebe0]/95 backdrop-blur-sm border-b border-[#c6a87b]/35">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="flex items-center gap-2.5 text-left shrink-0 cursor-pointer"
+            className="font-display font-semibold text-lg sm:text-xl tracking-wide text-[#143f2c] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {settings.companyLogoUrl && (
-              <img
-                src={settings.companyLogoUrl}
-                alt={companyName}
-                className="w-8 h-8 rounded object-contain bg-white p-0.5 border border-[#c6a87b]/30"
-                referrerPolicy="no-referrer"
-              />
-            )}
-            <div className="leading-tight">
-              <span className="font-bold text-sm sm:text-base tracking-tight text-[#143f2c] block whitespace-nowrap">
-                {companyName}
-              </span>
-              <span className="hidden sm:block text-[10px] tracking-[0.14em] uppercase text-[#c6a87b] font-semibold">
-                {slogan}
-              </span>
-            </div>
+            ELEVA TEXTILE
           </button>
 
-          <nav className="hidden lg:flex items-center gap-6 text-xs font-semibold text-[#143f2c]/80">
+          <nav className="hidden lg:flex items-center gap-7 text-xs font-semibold text-[#143f2c]/80">
             {NAV_LINKS.map((item) => (
               <button
                 key={item.id}
@@ -375,11 +316,11 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
             ))}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onOpenCustomerLogin}
-              className="whitespace-nowrap shrink-0 px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-[#efebe0] text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[40px] whitespace-nowrap shrink-0 px-4 py-2 bg-[#143f2c] hover:bg-[#143f2c]/90 text-[#efebe0] text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5 text-[#c6a87b]" />
               <span>Customer Login</span>
@@ -387,7 +328,7 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="lg:hidden p-2 text-[#143f2c] hover:bg-[#143f2c]/5 rounded-lg cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center text-[#143f2c] hover:bg-[#143f2c]/5 rounded-lg cursor-pointer"
               aria-label="Toggle navigation menu"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -396,13 +337,13 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
         </div>
 
         {mobileMenuOpen && (
-          <div className="lg:hidden bg-[#efebe0] border-b border-[#c6a87b]/35 px-4 py-4 space-y-2 shadow-md">
+          <div className="lg:hidden bg-[#efebe0] border-b border-[#c6a87b]/35 px-4 py-4 space-y-1 shadow-md">
             {NAV_LINKS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => scrollToSection(item.id)}
-                className="block w-full text-left py-2 text-sm font-semibold text-[#143f2c] hover:text-[#143f2c]/70 cursor-pointer"
+                className="block w-full min-h-[44px] text-left px-2 text-sm font-semibold text-[#143f2c] hover:bg-[#143f2c]/5 rounded-lg cursor-pointer"
               >
                 {item.label}
               </button>
@@ -412,402 +353,571 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
       </header>
 
       <main className="flex-1">
-        {/* 1. HERO SECTION */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-16 lg:pt-14 lg:pb-24">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-            <div className="lg:col-span-6 space-y-6">
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#143f2c]/75">
-                {slogan} <span className="mx-2 text-[#c6a87b]">·</span> India · INR (₹) · GST
+        {/* 1. PREMIUM EDITORIAL HERO BANNER */}
+        <section className="bg-[#143f2c] text-[#efebe0]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+              <p className="text-xs font-medium tracking-[0.2em] text-[#c6a87b]">
+                {companyName} <span className="mx-2 opacity-60">·</span> {slogan}
               </p>
 
               <h1
-                className="font-bold tracking-tight text-[#143f2c] leading-[1.08]"
-                style={{ fontSize: 'clamp(2.2rem, 4vw, 3.5rem)' }}
+                className="font-display font-semibold tracking-tight text-white leading-[1.06] text-balance"
+                style={{ fontSize: 'clamp(2.4rem, 4.4vw, 3.8rem)' }}
               >
                 {content.heroHeadline}
               </h1>
 
-              <p className="text-sm sm:text-base text-[#143f2c]/80 leading-relaxed max-w-xl">
+              <p className="text-sm sm:text-base text-[#efebe0]/85 leading-relaxed max-w-xl">
                 {content.heroSubheadline}
               </p>
 
-              <div className="flex flex-wrap items-center gap-4 pt-2">
+              <div className="flex flex-wrap items-center gap-5 pt-2">
+                <MagneticButton
+                  type="button"
+                  onClick={() => scrollToSection('collections')}
+                  className="min-h-[46px] px-6 py-3 bg-[#c6a87b] hover:bg-[#efebe0] text-[#143f2c] text-sm font-bold rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>Shop Collection</span>
+                  <ArrowRight className="w-4 h-4" />
+                </MagneticButton>
                 <button
                   type="button"
                   onClick={onOpenCustomerLogin}
-                  className="px-6 py-3 bg-[#143f2c] hover:bg-[#143f2c]/90 text-[#efebe0] text-sm font-semibold rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                  className="min-h-[46px] px-1 py-2 text-sm font-semibold text-[#efebe0] border-b border-[#c6a87b] hover:text-[#c6a87b] transition-colors cursor-pointer"
                 >
-                  <span>Customer Login</span>
-                  <ArrowRight className="w-4 h-4 text-[#c6a87b]" />
+                  Partner Login
                 </button>
-                <button
-                  type="button"
-                  onClick={() => scrollToSection('collections')}
-                  className="px-5 py-3 text-sm font-semibold text-[#143f2c] border-b border-[#c6a87b] hover:border-[#143f2c] transition-colors cursor-pointer"
-                >
-                  Explore Our Collections
-                </button>
+              </div>
+
+              <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#efebe0]/75">
+                <span>15 Curated Categories</span>
+                <span aria-hidden="true">·</span>
+                <span>Formal, Casual &amp; Ethnic</span>
+                <span aria-hidden="true">·</span>
+                <span>India · INR (₹) · GST</span>
               </div>
             </div>
 
             <div className="lg:col-span-6">
-              <div className="relative rounded-2xl overflow-hidden border border-[#c6a87b]/40 bg-[#efebe0] aspect-[16/10] shadow-sm">
-                <img
+              <div className="relative rounded-2xl overflow-hidden border border-[#c6a87b]/35 bg-[#143f2c] aspect-[4/3] lg:h-full lg:min-h-[460px]">
+                <SkeletonImage
                   src={settings.bannerImageUrl || ELEVA_MODEL_HERO}
-                  alt="ELEVA TEXTILE PVT. LTD. — Approved model wearing deep forest green tailored formal suit"
-                  className="w-full h-full object-cover object-[70%_18%]"
-                  referrerPolicy="no-referrer"
+                  alt="ELEVA TEXTILE PVT. LTD. signature editorial fashion campaign"
+                  wrapperClassName="w-full h-full"
+                  className="w-full h-full object-cover object-[70%_16%]"
+                  loading="eager"
                 />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#143f2c]/80 via-[#143f2c]/30 to-transparent p-4 text-[#efebe0]">
-                  <div className="text-xs font-semibold tracking-[0.12em] uppercase text-[#c6a87b]">
-                    ELEVA TEXTILE PVT. LTD.
-                  </div>
-                  <div className="text-sm font-medium">Style. Quality. Elegance.</div>
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#143f2c]/85 via-[#143f2c]/30 to-transparent p-6">
+                  <p className="font-display text-lg text-white">Signature Tailoring &amp; Ethnic Edit</p>
+                  <p className="text-xs text-[#c6a87b] mt-0.5">{slogan}</p>
                 </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* 2. HOW THE SYSTEM WORKS */}
-        <section id="how-it-works" className="bg-[#143f2c] text-[#efebe0] py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-            <div className="max-w-3xl space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                How the System Works
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                Eight Simple Steps from Account Verification to Order Dispatch
+        {/* 2. SEPARATE MEN'S & WOMEN'S COLLECTION SHOWCASES */}
+        <section id="departments" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-20 space-y-8">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#c6a87b]/30 pb-5">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium tracking-[0.18em] text-[#143f2c]/65">Departments</p>
+              <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#143f2c]">
+                Men’s &amp; Women’s Collections
               </h2>
-              <p className="text-sm text-[#efebe0]/80 leading-relaxed">
-                Our wholesale ordering process is designed to make every purchase organized, transparent, and reliable—from account approval to final dispatch.
-              </p>
             </div>
+            <p className="text-xs sm:text-sm text-[#143f2c]/75 max-w-md">
+              Two clearly organized departments crafted for executive tailoring, relaxed everyday wear, and festive occasions.
+            </p>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-              {HOW_IT_WORKS_STEPS.map((item) => (
-                <div
-                  key={item.step}
-                  className="p-5 rounded-xl bg-white/5 border border-[#c6a87b]/30 space-y-2.5"
-                >
-                  <span className="text-sm font-mono font-bold text-[#c6a87b] tabular-nums">
-                    {item.step}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+            <VelocityTiltCard maxDeg={2.0} className="h-full">
+              <button
+                type="button"
+                onClick={() => jumpToCollection('men', 'all')}
+                className="group relative w-full text-left rounded-2xl overflow-hidden border border-[#c6a87b]/40 bg-[#143f2c] aspect-[4/5] sm:aspect-[4/3] block cursor-pointer"
+              >
+                <SkeletonImage
+                  src={MENS_THREE_PIECE}
+                  alt="ELEVA Men’s Collection — charcoal three-piece formal suit with waistcoat"
+                  wrapperClassName="w-full h-full"
+                  className="w-full h-full object-cover object-[50%_14%] transition-transform duration-500 group-hover:scale-[1.03]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#143f2c]/90 via-[#143f2c]/25 to-transparent" />
+                <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8 flex items-end justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <p className="text-xs text-[#c6a87b]">7 Categories · Formal &amp; Casual</p>
+                    <h3 className="font-display text-2xl sm:text-3xl text-white">Men’s Collection</h3>
+                    <p className="text-xs text-[#efebe0]/85 max-w-sm">
+                      Three-Piece Formal Suit, Shirts, Trousers, Blazers, Casual Jeans, T-Shirts &amp; Puffer Jackets.
+                    </p>
+                  </div>
+                  <span className="shrink-0 w-11 h-11 rounded-full border border-[#c6a87b]/70 text-[#efebe0] flex items-center justify-center group-hover:bg-[#c6a87b] group-hover:text-[#143f2c] transition-colors">
+                    <ArrowRight className="w-4 h-4" />
                   </span>
-                  <h3 className="text-sm font-bold text-white leading-snug">{item.title}</h3>
-                  <p className="text-xs text-[#efebe0]/80 leading-relaxed">{item.detail}</p>
                 </div>
-              ))}
-            </div>
+              </button>
+            </VelocityTiltCard>
 
-            {/* Designed for Reliable Wholesale Trade */}
-            <div className="pt-8 border-t border-white/15 space-y-6">
-              <h3 className="text-lg font-bold text-white">
-                Designed for Reliable Wholesale Trade
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                {TRADE_PILLARS.map((pillar) => (
-                  <div key={pillar.title} className="space-y-1.5">
-                    <strong className="block text-sm font-semibold text-[#c6a87b]">
-                      {pillar.title}
-                    </strong>
-                    <p className="text-xs text-[#efebe0]/80 leading-relaxed">{pillar.detail}</p>
+            <VelocityTiltCard maxDeg={2.0} className="h-full">
+              <button
+                type="button"
+                onClick={() => jumpToCollection('women', 'all')}
+                className="group relative w-full text-left rounded-2xl overflow-hidden border border-[#c6a87b]/40 bg-[#143f2c] aspect-[4/5] sm:aspect-[4/3] block cursor-pointer"
+              >
+                <SkeletonImage
+                  src={WOMENS_THREE_PIECE}
+                  alt="ELEVA Women’s Collection — charcoal-navy three-piece formal suit with waistcoat"
+                  wrapperClassName="w-full h-full"
+                  className="w-full h-full object-cover object-[50%_14%] transition-transform duration-500 group-hover:scale-[1.03]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#143f2c]/90 via-[#143f2c]/25 to-transparent" />
+                <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8 flex items-end justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <p className="text-xs text-[#c6a87b]">8 Categories · Formal, Casual &amp; Ethnic</p>
+                    <h3 className="font-display text-2xl sm:text-3xl text-white">Women’s Collection</h3>
+                    <p className="text-xs text-[#efebe0]/85 max-w-sm">
+                      Three-Piece Formal Suit, Shirts, Trousers, Blazers, Sarees, Kurta Sets, Casual T-Shirts &amp; Lehengas.
+                    </p>
                   </div>
-                ))}
-              </div>
-            </div>
+                  <span className="shrink-0 w-11 h-11 rounded-full border border-[#c6a87b]/70 text-[#efebe0] flex items-center justify-center group-hover:bg-[#c6a87b] group-hover:text-[#143f2c] transition-colors">
+                    <ArrowRight className="w-4 h-4" />
+                  </span>
+                </div>
+              </button>
+            </VelocityTiltCard>
           </div>
         </section>
 
-        {/* 3. OUR VISION, MISSION & COMMITMENT */}
-        <section id="vision-mission" className="bg-white border-b border-[#c6a87b]/30 py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-            <div className="max-w-2xl space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                Our Vision, Mission &amp; Commitment
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#143f2c]">
-                Guided by quality, service, and lasting relationships.
-              </h2>
+        {/* 3. FORMAL, CASUAL & WOMEN'S ETHNIC HIGHLIGHTS */}
+        <section id="highlights" className="bg-white border-y border-[#c6a87b]/30 py-14 lg:py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium tracking-[0.18em] text-[#143f2c]/65">Curated Edits</p>
+                <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#143f2c]">
+                  Formal, Casual &amp; Ethnic Highlights
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => scrollToSection('collections')}
+                className="self-start md:self-auto text-xs font-semibold text-[#143f2c] border-b border-[#c6a87b] pb-0.5 hover:text-[#143f2c]/70 cursor-pointer"
+              >
+                Browse All 15 Categories
+              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="p-6 rounded-xl bg-[#efebe0]/60 border border-[#c6a87b]/35 space-y-2.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#c6a87b]">
-                  01 — Our Vision
-                </p>
-                <h3 className="text-base font-bold text-[#143f2c]">
-                  Building a Trusted Fashion &amp; Textile Network
-                </h3>
-                <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                  {content.visionText}
-                </p>
-              </div>
-              <div className="p-6 rounded-xl bg-[#efebe0]/60 border border-[#c6a87b]/35 space-y-2.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#c6a87b]">
-                  02 — Our Mission
-                </p>
-                <h3 className="text-base font-bold text-[#143f2c]">
-                  Fashion for Everyday Life and Every Occasion
-                </h3>
-                <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                  {content.missionText}
-                </p>
-              </div>
-              <div className="p-6 rounded-xl bg-[#efebe0]/60 border border-[#c6a87b]/35 space-y-2.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#c6a87b]">
-                  03 — Our Commitment to Quality
-                </p>
-                <h3 className="text-base font-bold text-[#143f2c]">
-                  Quality You Can See. Confidence You Can Trust.
-                </h3>
-                <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                  {content.qualityCommitmentText}
-                </p>
-              </div>
+              {[
+                {
+                  kicker: 'Tailored · Men & Women',
+                  title: 'Formal Wear',
+                  detail: 'Three-piece suits with waistcoats, spread-collar shirts, crisp trousers, and structured blazers.',
+                  image: MENS_THREE_PIECE,
+                  alt: 'ELEVA Formal three-piece tailored suit',
+                  action: () => jumpToCollection('men', 'Formal'),
+                },
+                {
+                  kicker: 'Everyday · Relaxed Fit',
+                  title: 'Casual Wear',
+                  detail: 'Heavyweight combed-cotton t-shirts, stretch indigo jeans, and insulated matte puffer jackets.',
+                  image: MENS_CASUAL_TEE,
+                  alt: 'ELEVA Casual combed cotton t-shirt',
+                  action: () => jumpToCollection('men', 'Casual'),
+                },
+                {
+                  kicker: 'Women’s Heritage & Festive',
+                  title: 'Women’s Ethnic',
+                  detail: 'Hand-embroidered bridal lehengas, woven silk sarees, and Chanderi kurta/kurti ensembles.',
+                  image: WOMENS_LEHENGA,
+                  alt: 'ELEVA Women’s Ethnic embroidered forest emerald lehenga',
+                  action: () => jumpToCollection('women', 'Ethnic'),
+                },
+              ].map((card) => (
+                <button
+                  key={card.title}
+                  type="button"
+                  onClick={card.action}
+                  className="group text-left bg-[#efebe0]/45 rounded-xl overflow-hidden border border-[#c6a87b]/30 flex flex-col cursor-pointer transition-shadow hover:shadow-md"
+                >
+                  <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
+                    <SkeletonImage
+                      src={card.image}
+                      alt={card.alt}
+                      wrapperClassName="w-full h-full"
+                      className="w-full h-full object-cover object-[50%_14%] transition-transform duration-500 group-hover:scale-[1.03]"
+                    />
+                  </div>
+                  <div className="p-5 space-y-1.5 flex-1 flex flex-col justify-between">
+                    <div>
+                      <p className="text-[11px] text-[#143f2c]/65">{card.kicker}</p>
+                      <h3 className="font-display text-xl text-[#143f2c] mt-1">{card.title}</h3>
+                      <p className="text-xs text-[#143f2c]/80 leading-relaxed mt-1.5">{card.detail}</p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#143f2c] pt-3">
+                      Explore Edit <ArrowRight className="w-3.5 h-3.5 text-[#c6a87b]" />
+                    </span>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* 4. ABOUT ELEVA TEXTILE & OUR FASHION COLLECTIONS */}
-        <section id="about" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20 space-y-14">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-            <div className="lg:col-span-5 space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                About ELEVA TEXTILE
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#143f2c]">
-                A Fashion &amp; Textile Company Built Around Everyday Style.
-              </h2>
-            </div>
-            <div className="lg:col-span-7 space-y-4 text-sm text-[#143f2c]/80 leading-relaxed">
-              <p>{content.aboutSummary}</p>
-              <p>{content.distributionModelText}</p>
-              <p>
-                Our focus is simple: deliver dependable fashion products, support authorized wholesale partners, and build lasting relationships through organized service and responsible business practices.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl overflow-hidden border border-[#c6a87b]/35 aspect-[21/9] bg-white">
-            <img
-              src={qualityMillImg}
-              alt="Textile quality inspection desk at ELEVA TEXTILE"
-              className="w-full h-full object-cover"
-              loading="lazy"
-              referrerPolicy="no-referrer"
-            />
-          </div>
-
-          {/* Our Fashion Collections (zero confidential prices) */}
-          <div id="collections" className="space-y-8 pt-4 scroll-mt-20">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#c6a87b]/35 pb-6">
-              <div className="space-y-2 max-w-2xl">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                  Our Fashion Collections
+        {/* 4. FEATURED CATALOGUE PRODUCTS + ALL 15 AUTHORITATIVE CATEGORIES */}
+        <section id="collections" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20 space-y-12">
+          {/* Featured Live Products (only real Admin-entered products, or featured category lookbook when empty) */}
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#c6a87b]/30 pb-4">
+              <div className="space-y-1">
+                <p className="text-xs font-medium tracking-[0.18em] text-[#143f2c]/65">
+                  {activeLiveProducts.length > 0 ? 'Live Wholesale Catalogue' : 'Featured Signatures'}
                 </p>
-                <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#143f2c]">
-                  Apparel designed for retailers, boutiques, and fashion businesses.
+                <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#143f2c]">
+                  {activeLiveProducts.length > 0 ? 'Featured Catalogue Products' : 'Featured Collection Highlights'}
                 </h2>
-                <p className="text-sm text-[#143f2c]/75">
-                  Wholesale prices are confidential and visible only after signing in with an Admin-issued User ID.
-                </p>
               </div>
               <button
                 type="button"
                 onClick={onOpenCustomerLogin}
-                className="whitespace-nowrap shrink-0 self-start md:self-auto px-4 py-2.5 bg-[#143f2c] text-[#efebe0] text-xs font-semibold rounded-lg hover:bg-[#143f2c]/90 cursor-pointer flex items-center gap-1.5"
+                className="min-h-[42px] whitespace-nowrap shrink-0 self-start sm:self-auto px-4 py-2 bg-[#143f2c] text-[#efebe0] text-xs font-semibold rounded-lg hover:bg-[#143f2c]/90 cursor-pointer inline-flex items-center gap-1.5"
               >
                 <Lock className="w-3.5 h-3.5 text-[#c6a87b]" />
-                <span>Sign In to View Wholesale Rates</span>
+                <span>Sign In for Wholesale Rates</span>
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#c6a87b]/30 pb-4">
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white rounded-lg border border-[#c6a87b]/35">
-                {[
-                  { id: 'featured' as const, label: 'Featured' },
-                  { id: 'men' as const, label: 'Men’s (8)' },
-                  { id: 'women' as const, label: 'Women’s (7)' },
-                  { id: 'couple' as const, label: 'Couples' },
-                  { id: 'group' as const, label: 'Group' },
-                ].map((tab) => (
+            {activeLiveProducts.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {activeLiveProducts.map((prod) => (
+                  <VelocityTiltCard key={prod.id} maxDeg={2.0} className="h-full">
+                    <div className="bg-white rounded-xl overflow-hidden border border-[#c6a87b]/35 flex flex-col h-full">
+                      <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
+                        <SkeletonImage
+                          src={prod.imageUrl || MENS_THREE_PIECE}
+                          alt={prod.name}
+                          wrapperClassName="w-full h-full"
+                          className="w-full h-full object-cover object-top"
+                        />
+                      </div>
+                      <div className="p-4 flex-1 flex flex-col justify-between space-y-2">
+                        <div>
+                          <p className="text-[11px] text-[#143f2c]/65">
+                            {prod.department?.startsWith('Women') ? 'Women’s' : 'Men’s'} · {prod.productType || 'Formal'} · {prod.sku}
+                          </p>
+                          <h3 className="text-sm font-bold text-[#143f2c] mt-1">{prod.name}</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onOpenCustomerLogin}
+                          className="text-xs font-semibold text-[#143f2c] hover:text-[#c6a87b] inline-flex items-center gap-1 cursor-pointer pt-1"
+                        >
+                          <Lock className="w-3 h-3" /> Login to view trade rate
+                        </button>
+                      </div>
+                    </div>
+                  </VelocityTiltCard>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {featuredCategories.map((col) => (
                   <button
-                    key={tab.id}
+                    key={`feat-${col.department}-${col.title}`}
                     type="button"
-                    onClick={() => setCollectionTab(tab.id)}
-                    className={`px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      collectionTab === tab.id
-                        ? 'bg-[#143f2c] text-[#efebe0]'
-                        : 'text-[#143f2c]/80 hover:bg-[#efebe0]'
-                    }`}
+                    onClick={() => jumpToCollection(col.department, col.section === 'Campaign' ? 'all' : col.section)}
+                    className="group text-left bg-white rounded-xl overflow-hidden border border-[#c6a87b]/35 flex flex-col cursor-pointer transition-shadow hover:shadow-md"
                   >
-                    {tab.label}
+                    <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
+                      <SkeletonImage
+                        src={col.image}
+                        alt={col.alt}
+                        wrapperClassName="w-full h-full"
+                        className={`w-full h-full object-cover ${col.objectPosition || 'object-top'} transition-transform duration-500 group-hover:scale-[1.03]`}
+                      />
+                    </div>
+                    <div className="p-4 space-y-1">
+                      <p className="text-[11px] text-[#143f2c]/65">
+                        {col.department === 'men' ? 'Men’s' : 'Women’s'} · {col.section}
+                      </p>
+                      <h3 className="text-sm font-bold text-[#143f2c]">{col.title}</h3>
+                      <p className="text-[11px] text-[#143f2c]/60">Rates shown to signed-in wholesale partners</p>
+                    </div>
                   </button>
                 ))}
               </div>
-              <span className="text-xs text-[#143f2c]/70 tabular-nums">
-                Showing {visibleCollections.length} curated looks
-              </span>
+            )}
+          </div>
+
+          {/* Interactive 15-Category Directory */}
+          <div className="space-y-6 pt-4">
+            <div className="space-y-4 border-b border-[#c6a87b]/30 pb-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <TabPillGuide<'men' | 'women' | 'couple' | 'group'>
+                  ariaLabel="ELEVA collection departments"
+                  value={collectionTab}
+                  onChange={(next) => {
+                    setCollectionTab(next);
+                    setCollectionSection('all');
+                  }}
+                  options={[
+                    { id: 'men', label: 'Men’s', count: 7 },
+                    { id: 'women', label: 'Women’s', count: 8 },
+                    { id: 'couple', label: 'Couples' },
+                    { id: 'group', label: 'Group' },
+                  ]}
+                />
+
+                <div className="flex items-center gap-3">
+                  <OriginAwareMenu
+                    triggerAriaLabel="Jump to collection section"
+                    triggerClassName="min-h-[42px] px-3.5 rounded-lg bg-white border border-[#c6a87b]/40 text-xs font-semibold text-[#143f2c] hover:bg-[#efebe0] whitespace-nowrap"
+                    triggerLabel="Quick Jump"
+                    items={[
+                      { label: 'Men’s Formal (4)', onSelect: () => jumpToCollection('men', 'Formal') },
+                      { label: 'Men’s Casual (3)', onSelect: () => jumpToCollection('men', 'Casual') },
+                      { label: 'Women’s Formal (4)', onSelect: () => jumpToCollection('women', 'Formal') },
+                      { label: 'Women’s Casual (2)', onSelect: () => jumpToCollection('women', 'Casual') },
+                      { label: 'Women’s Ethnic (2)', onSelect: () => jumpToCollection('women', 'Ethnic') },
+                    ]}
+                  />
+                  <span className="text-xs text-[#143f2c]/70 tabular-nums whitespace-nowrap">
+                    {visibleCollections.length} {visibleCollections.length === 1 ? 'category' : 'categories'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <SearchExpander
+                    value={collectionQuery}
+                    onChange={setCollectionQuery}
+                    placeholder="Search categories (e.g. Suit, Saree, Jeans)…"
+                    label="Search ELEVA collections"
+                  />
+                  <ToggleSquash
+                    checked={savedOnly}
+                    onChange={setSavedOnly}
+                    label={savedLookbookIds.length > 0 ? `Saved (${savedLookbookIds.length})` : 'Saved Only'}
+                  />
+                </div>
+
+                {!collectionQuery.trim() && !savedOnly && (collectionTab === 'men' || collectionTab === 'women') && (
+                  <TabPillGuide<'all' | 'Formal' | 'Casual' | 'Ethnic'>
+                    ariaLabel="Section filter"
+                    size="sm"
+                    variant="cream"
+                    value={collectionSection}
+                    onChange={setCollectionSection}
+                    options={
+                      collectionTab === 'men'
+                        ? [
+                            { id: 'all', label: 'All Sections' },
+                            { id: 'Formal', label: 'Formal' },
+                            { id: 'Casual', label: 'Casual' },
+                          ]
+                        : [
+                            { id: 'all', label: 'All Sections' },
+                            { id: 'Formal', label: 'Formal' },
+                            { id: 'Casual', label: 'Casual' },
+                            { id: 'Ethnic', label: 'Ethnic' },
+                          ]
+                    }
+                  />
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {visibleCollections.map((col) => (
-                <div
-                  key={col.title}
-                  className="bg-white rounded-xl overflow-hidden border border-[#c6a87b]/35 flex flex-col transition-transform duration-200 hover:-translate-y-0.5"
-                >
-                  <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
-                    <img
-                      src={col.image}
-                      alt={col.alt}
-                      loading="lazy"
-                      className={`w-full h-full object-cover ${col.objectPosition || 'object-top'}`}
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                  <div className="p-5 flex-1 flex flex-col justify-between space-y-2">
-                    <div className="text-xs text-[#143f2c]/60">
-                      {col.department === 'men'
-                        ? 'Men’s Collection'
-                        : col.department === 'women'
-                        ? 'Women’s Collection'
-                        : col.department === 'couple'
-                        ? 'Couple Collection'
-                        : 'Group Campaign'}
-                      {col.featured ? ' · ELEVA Signature' : ''}
+            {groupedCollections.length === 0 ? (
+              <div className="bg-white border border-[#c6a87b]/35 rounded-xl p-10 text-center space-y-2">
+                <p className="text-sm font-bold text-[#143f2c]">
+                  {savedOnly ? 'No saved categories yet.' : 'No matching categories found.'}
+                </p>
+                <p className="text-xs text-[#143f2c]/70">
+                  {savedOnly
+                    ? 'Tap the heart icon on any collection card to save it here.'
+                    : 'Try searching another garment name or clear your search filter.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-10">
+                {groupedCollections.map((group) => (
+                  <div key={group.label} className="space-y-4">
+                    <div className="flex items-baseline justify-between border-b border-[#c6a87b]/25 pb-2">
+                      <h3 className="font-display text-xl font-semibold text-[#143f2c]">{group.label}</h3>
+                      <span className="text-xs text-[#143f2c]/65 tabular-nums">
+                        {group.items.length} {group.items.length === 1 ? 'category' : 'categories'}
+                      </span>
                     </div>
-                    <h3 className="text-base font-bold text-[#143f2c]">{col.title}</h3>
-                    <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                      {col.detail}
-                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                      {group.items.map((col) => {
+                        const favKey = `${col.department}-${col.title}`;
+                        const isFav = savedLookbookIds.includes(favKey);
+                        return (
+                          <VelocityTiltCard key={favKey} className="h-full" maxDeg={2.0}>
+                            <div className="bg-white rounded-xl overflow-hidden border border-[#c6a87b]/35 flex flex-col h-full transition-shadow duration-200 hover:shadow-md">
+                              <div className="relative aspect-[3/4] bg-[#efebe0] overflow-hidden">
+                                <SkeletonImage
+                                  src={col.image}
+                                  alt={col.alt}
+                                  wrapperClassName="w-full h-full"
+                                  className={`w-full h-full object-cover ${col.objectPosition || 'object-top'}`}
+                                />
+                                <div className="absolute top-3 right-3">
+                                  <LiquidHeart
+                                    active={isFav}
+                                    onToggle={() => toggleLookbookFavourite(favKey)}
+                                    ariaLabel={
+                                      isFav
+                                        ? `Remove ${col.title} from saved favourites`
+                                        : `Save ${col.title} to favourites`
+                                    }
+                                  />
+                                </div>
+                              </div>
+                              <div className="p-4 flex-1 flex flex-col justify-between space-y-2">
+                                <div className="text-[11px] font-medium text-[#143f2c]/65">
+                                  {col.department === 'men'
+                                    ? 'Men’s Collection'
+                                    : col.department === 'women'
+                                    ? 'Women’s Collection'
+                                    : col.department === 'couple'
+                                    ? 'Couple Collection'
+                                    : 'Group Campaign'}
+                                  {col.section !== 'Campaign' ? ` · ${col.section}` : ''}
+                                </div>
+                                <h4 className="text-sm font-bold text-[#143f2c]">{col.title}</h4>
+                                <p className="text-xs text-[#143f2c]/75 leading-relaxed">{col.detail}</p>
+                              </div>
+                            </div>
+                          </VelocityTiltCard>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
 
-            {/* ELEVA Couple & Group Editorial Campaign */}
-            <div className="pt-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              <div className="lg:col-span-5 bg-white rounded-2xl overflow-hidden border border-[#c6a87b]/35 flex flex-col">
-                <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
-                  <img
-                    src={ELEVA_MODEL_COUPLE}
-                    alt="ELEVA TEXTILE coordinated couple fashion — charcoal-navy blazer and sand trousers paired with ivory silk-touch shirt and charcoal trousers"
-                    loading="lazy"
-                    className="w-full h-full object-cover object-[50%_15%]"
-                    referrerPolicy="no-referrer"
-                  />
+        {/* 5. ABOUT ELEVA & QUALITY / STYLE / ELEGANCE HIGHLIGHTS */}
+        <section id="about" className="bg-white border-y border-[#c6a87b]/30 py-16 lg:py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+              <div className="lg:col-span-5 rounded-2xl overflow-hidden border border-[#c6a87b]/35 bg-[#efebe0] aspect-[4/3] lg:aspect-auto">
+                <SkeletonImage
+                  src={qualityMillImg}
+                  alt="ELEVA TEXTILE fabric weaving and tailoring craftsmanship"
+                  wrapperClassName="w-full h-full"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+                <div className="space-y-2">
+                  <p className="text-xs font-medium tracking-[0.18em] text-[#143f2c]/65">About ELEVA</p>
+                  <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#143f2c]">
+                    Built for Modern Wholesale Fashion Partners.
+                  </h2>
                 </div>
-                <div className="p-6 space-y-1.5">
-                  <div className="text-xs text-[#143f2c]/65">Couple Collection · ELEVA Signature</div>
-                  <h3 className="text-lg font-bold text-[#143f2c]">Coordinated Tailored Pairings</h3>
-                  <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                    Structured wool blazers, Giza linen shirts, silk-touch blouses, and tailored formal trousers presented on our approved ELEVA models.
-                  </p>
+                <p className="text-sm sm:text-base text-[#143f2c]/80 leading-relaxed max-w-2xl">
+                  {content.visionText} {content.qualityCommitmentText}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-4 border-t border-[#c6a87b]/30">
+                  {BRAND_HIGHLIGHTS.map((item) => (
+                    <div key={item.title} className="space-y-1.5">
+                      <span className="font-mono text-xs text-[#c6a87b] font-semibold">{item.number}</span>
+                      <h3 className="font-display text-xl text-[#143f2c]">{item.title}</h3>
+                      <p className="text-xs text-[#143f2c]/75 leading-relaxed">{item.detail}</p>
+                    </div>
+                  ))}
                 </div>
               </div>
+            </div>
 
-              <div className="lg:col-span-7 bg-white rounded-2xl overflow-hidden border border-[#c6a87b]/35 flex flex-col">
-                <div className="aspect-[4/3] lg:flex-1 bg-[#efebe0] overflow-hidden">
-                  <img
-                    src={ELEVA_MODEL_GROUP}
-                    alt="ELEVA TEXTILE signature four-model group campaign in festive and tailored attire"
-                    loading="lazy"
-                    className="w-full h-full object-cover object-[50%_15%]"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-                <div className="p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                  <div className="space-y-1.5 max-w-xl">
-                    <div className="text-xs text-[#143f2c]/65">Group Campaign · Style. Quality. Elegance.</div>
-                    <h3 className="text-lg font-bold text-[#143f2c]">Festive &amp; Formal Ensemble Collection</h3>
-                    <p className="text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed">
-                      From midnight navy embroidered lehengas and teal pleated silk sarees to deep forest green blazers and camel double-breasted suits.
-                    </p>
+            {/* Concise 4-Step Ordering Strip */}
+            <div className="pt-8 border-t border-[#c6a87b]/30 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <h3 className="font-display text-2xl text-[#143f2c]">How Wholesale Ordering Works</h3>
+                <span className="text-xs text-[#143f2c]/65">Transparent INR pricing · Indian GST billing</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {ORDERING_STEPS.map((s) => (
+                  <div key={s.step} className="p-5 rounded-xl bg-[#efebe0]/55 border border-[#c6a87b]/30 space-y-1.5">
+                    <span className="font-mono text-xs font-bold text-[#c6a87b] tabular-nums">{s.step}</span>
+                    <h4 className="text-sm font-bold text-[#143f2c]">{s.title}</h4>
+                    <p className="text-xs text-[#143f2c]/75 leading-relaxed">{s.detail}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onOpenCustomerLogin}
-                    className="whitespace-nowrap shrink-0 px-4 py-2.5 bg-[#143f2c] text-[#efebe0] text-xs font-semibold rounded-lg hover:bg-[#143f2c]/90 cursor-pointer"
-                  >
-                    View Wholesale Catalogue
-                  </button>
-                </div>
+                ))}
               </div>
             </div>
           </div>
         </section>
 
-        {/* 5. FREQUENTLY ASKED QUESTIONS */}
-        <section id="faq" className="bg-white border-t border-[#c6a87b]/30 py-16 lg:py-20">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-            <div className="space-y-2 max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                Frequently Asked Questions
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#143f2c]">
-                Everything You Need to Know Before Accessing the Store.
-              </h2>
-            </div>
+        {/* 6. FREQUENTLY ASKED QUESTIONS */}
+        <section id="faq" className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20 space-y-8">
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium tracking-[0.18em] text-[#143f2c]/65">Partner Policies &amp; FAQ</p>
+            <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#143f2c]">
+              Frequently Asked Questions
+            </h2>
+          </div>
 
-            <div className="space-y-8">
-              {groupedFaqs.map((group) => (
-                <div key={group.category} className="space-y-3">
-                  <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#c6a87b]">
-                    {group.category}
-                  </h3>
-                  <div className="divide-y divide-[#c6a87b]/30 border-y border-[#c6a87b]/30">
-                    {group.items.map((faq) => {
-                      const isOpen = openFaqId === faq.id;
-                      return (
-                        <div key={faq.id} className="py-4">
-                          <button
-                            type="button"
-                            onClick={() => setOpenFaqId(isOpen ? null : faq.id)}
-                            className="w-full flex items-start justify-between gap-4 text-left cursor-pointer"
-                          >
-                            <span className="text-sm font-bold text-[#143f2c]">
-                              {faq.question}
-                            </span>
-                            {isOpen ? (
-                              <ChevronUp className="w-4 h-4 text-[#143f2c]/70 shrink-0 mt-0.5" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4 text-[#143f2c]/70 shrink-0 mt-0.5" />
-                            )}
-                          </button>
-                          {isOpen && (
-                            <p className="mt-2.5 text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed pr-8">
-                              {faq.answer}
-                            </p>
+          <div className="space-y-8">
+            {groupedFaqs.map((group) => (
+              <div key={group.category} className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#c6a87b]">{group.category}</h3>
+                <div className="divide-y divide-[#c6a87b]/30 border-y border-[#c6a87b]/30">
+                  {group.items.map((faq) => {
+                    const isOpen = openFaqId === faq.id;
+                    return (
+                      <div key={faq.id} className="py-4">
+                        <button
+                          type="button"
+                          onClick={() => setOpenFaqId(isOpen ? null : faq.id)}
+                          className="w-full flex items-start justify-between gap-4 text-left cursor-pointer"
+                        >
+                          <span className="text-sm font-bold text-[#143f2c]">{faq.question}</span>
+                          {isOpen ? (
+                            <ChevronUp className="w-4 h-4 text-[#143f2c]/70 shrink-0 mt-0.5" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-[#143f2c]/70 shrink-0 mt-0.5" />
                           )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                        </button>
+                        {isOpen && (
+                          <p className="mt-2.5 text-xs sm:text-sm text-[#143f2c]/80 leading-relaxed pr-8">
+                            {faq.answer}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
         </section>
 
-        {/* 6. WHOLESALE DESK & PARTNER SUPPORT */}
-        <section id="contact" className="bg-[#efebe0] border-t border-[#c6a87b]/30 py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {/* 7. CONTACT & PARTNER SUPPORT */}
+        <section id="contact" className="bg-[#efebe0] pb-16 lg:pb-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
             <div className="rounded-2xl bg-[#143f2c] text-[#efebe0] p-8 sm:p-10 lg:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
               <div className="lg:col-span-7 space-y-4">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#c6a87b]">
-                  Wholesale Desk &amp; Partner Support
-                </p>
-                <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                  Let&apos;s Build Better Fashion Business Together.
+                <p className="text-xs font-medium tracking-[0.18em] text-[#c6a87b]">Wholesale Desk</p>
+                <h2 className="font-display text-2xl sm:text-4xl font-semibold text-white">
+                  Partner with ELEVA TEXTILE
                 </h2>
                 <p className="text-sm text-[#efebe0]/85 leading-relaxed max-w-xl">
-                  Already have an Admin-issued User ID? Sign in to explore your authorized wholesale catalogue, view your applicable pricing, and manage your orders.
+                  Already issued a verified User ID? Sign in to access your authorized wholesale rates, package limit balance, and order tracking.
                 </p>
                 <div className="flex flex-wrap items-center gap-4 pt-2">
                   <button
                     type="button"
                     onClick={onOpenCustomerLogin}
-                    className="px-6 py-3 bg-[#c6a87b] hover:bg-[#efebe0] text-[#143f2c] text-sm font-bold rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                    className="min-h-[44px] px-6 py-2.5 bg-[#c6a87b] hover:bg-[#efebe0] text-[#143f2c] text-sm font-bold rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <Lock className="w-4 h-4" />
                     <span>Customer Login</span>
@@ -815,17 +925,17 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
                   <button
                     type="button"
                     onClick={() => scrollToSection('collections')}
-                    className="px-5 py-3 text-sm font-semibold text-[#efebe0] border border-[#c6a87b]/50 hover:border-[#efebe0] rounded-lg transition-colors cursor-pointer"
+                    className="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#efebe0] border border-[#c6a87b]/50 hover:border-[#efebe0] rounded-lg transition-colors cursor-pointer"
                   >
-                    Explore Our Collections
+                    Shop Collection
                   </button>
                 </div>
               </div>
 
               <div className="lg:col-span-5 space-y-4 lg:border-l lg:border-white/15 lg:pl-8 text-xs sm:text-sm">
                 <div>
-                  <strong className="block text-base font-bold text-white">{companyName}</strong>
-                  <span className="text-[#c6a87b] font-medium">{slogan}</span>
+                  <strong className="font-display text-xl text-white block">{companyName}</strong>
+                  <span className="text-[#c6a87b]">{slogan}</span>
                 </div>
                 <div className="space-y-2.5 text-[#efebe0]/85">
                   <div className="flex items-start gap-2.5">
@@ -848,8 +958,7 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
               </div>
             </div>
 
-            {/* Policy Disclosure */}
-            <div className="mt-6 p-4 rounded-xl bg-white border border-[#c6a87b]/40 flex items-start gap-3 text-xs text-[#143f2c]/85">
+            <div className="p-4 rounded-xl bg-white border border-[#c6a87b]/35 flex items-start gap-3 text-xs text-[#143f2c]/85">
               <ShieldCheck className="w-4 h-4 text-[#143f2c] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
                 <strong className="text-[#143f2c]">Important Policy Notice:</strong>{' '}
@@ -860,26 +969,27 @@ export const PublicCompanyWebsite: React.FC<PublicCompanyWebsiteProps> = ({
         </section>
       </main>
 
-      {/* QUIET STORE FOOTER (no Admin Portal login button exposed) */}
+      {/* QUIET LUXURY FOOTER */}
       <footer className="bg-[#143f2c] text-[#efebe0]/80 border-t border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs">
           <div className="space-y-1">
-            <strong className="text-white font-semibold block">{companyName}</strong>
+            <strong className="font-display text-lg text-white block">{companyName}</strong>
             <span>{slogan} · India · Indian Rupees (INR ₹) · Indian GST</span>
           </div>
-          <div className="flex flex-wrap items-center gap-5">
-            <button
-              type="button"
-              onClick={() => scrollToSection('faq')}
-              className="hover:text-white transition-colors cursor-pointer"
-            >
+          <div className="flex flex-wrap items-center gap-6">
+            <button type="button" onClick={() => jumpToCollection('men', 'all')} className="hover:text-white transition-colors cursor-pointer">
+              Men’s
+            </button>
+            <button type="button" onClick={() => jumpToCollection('women', 'all')} className="hover:text-white transition-colors cursor-pointer">
+              Women’s
+            </button>
+            <button type="button" onClick={() => scrollToSection('about')} className="hover:text-white transition-colors cursor-pointer">
+              About
+            </button>
+            <button type="button" onClick={() => scrollToSection('faq')} className="hover:text-white transition-colors cursor-pointer">
               FAQ &amp; Policies
             </button>
-            <button
-              type="button"
-              onClick={onOpenCustomerLogin}
-              className="text-[#c6a87b] hover:text-white transition-colors cursor-pointer"
-            >
+            <button type="button" onClick={onOpenCustomerLogin} className="text-[#c6a87b] hover:text-white font-semibold transition-colors cursor-pointer">
               Customer Login
             </button>
           </div>

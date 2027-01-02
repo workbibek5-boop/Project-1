@@ -8,6 +8,7 @@ import { clothingDb, hashPassword } from '../../db/indexedDb';
 import { securityApi } from '../../services/securityApi';
 import { SerialUserAccount } from '../../types';
 import { CompanyBrandMark } from '../common/CompanyBrandMark';
+import { AdminOwnerRecoveryResetPanel } from '../admin/AdminOwnerRecoveryResetPanel';
 import {
   X,
   Lock,
@@ -68,6 +69,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Admin Login & Master Setup state
   const [adminUserNumber, setAdminUserNumber] = useState('');
   const [adminPin, setAdminPin] = useState('');
+  const [showAdminRecovery, setShowAdminRecovery] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [adminSuccess, setAdminSuccess] = useState(false);
   const [isServerBackendAvailable, setIsServerBackendAvailable] = useState<boolean>(false);
@@ -117,6 +119,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setActSuccess(false);
       setAdminUserNumber('');
       setAdminPin('');
+      setShowAdminRecovery(false);
       setClaimFullName('');
       setClaimEmail('');
       setClaimPassword('');
@@ -124,6 +127,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setShowClaimPassword(false);
       setSetupPin('');
       setSetupConfirmPin('');
+    } else {
+      setPassword('');
+      setShowPassword(false);
+      setAdminUserNumber('');
+      setAdminPin('');
+      setShowAdminRecovery(false);
+      setClaimPassword('');
+      setClaimConfirmPassword('');
+      setShowClaimPassword(false);
+      setSetupPin('');
+      setSetupConfirmPin('');
+      setActCode('');
+      setActPassword('');
+      setActConfirmPassword('');
+      setShowActPassword(false);
+      setShowActConfirmPassword(false);
     }
   }, [isOpen, initialMode]);
 
@@ -851,62 +870,111 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </>
               ) : (
                 <>
-                  {adminError && (
-                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
-                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                      <span>{adminError}</span>
-                    </div>
-                  )}
-
-                  <form onSubmit={handleAdminLogin} className="space-y-3">
-                    {isServerBackendAvailable && (
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Admin User ID *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={adminUserNumber}
-                          onChange={(e) => setAdminUserNumber(e.target.value.toUpperCase())}
-                          placeholder="Enter Admin User ID"
-                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold uppercase text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                        />
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        {isServerBackendAvailable ? 'Admin Password *' : 'Master Terminal / Owner PIN *'}
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={adminPin}
-                        onChange={(e) => setAdminPin(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold tracking-widest text-center text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  {isServerBackendAvailable && showAdminRecovery ? (
+                    <div className="space-y-3">
+                      <AdminOwnerRecoveryResetPanel
+                        key="owner-recovery-active"
+                        compact
+                        onResetComplete={() => {
+                          setAdminUserNumber('');
+                          setAdminPin('');
+                        }}
                       />
-                      <span className="text-[10px] text-slate-400 mt-1 block text-center">
-                        {isServerBackendAvailable
-                          ? 'Verified on authoritative backend server with HttpOnly session'
-                          : 'Backend database unconfigured — offline preview terminal PIN only'}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminUserNumber('');
+                          setAdminPin('');
+                          setShowAdminRecovery(false);
+                        }}
+                        className="w-full min-h-[42px] py-2 px-3 text-xs font-semibold text-[#143f2c] bg-[#efebe0] hover:bg-[#e6dfd0] rounded-xl cursor-pointer"
+                      >
+                        Back to Admin Sign In
+                      </button>
                     </div>
+                  ) : (
+                    <>
+                      {adminError && (
+                        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                          <span>{adminError}</span>
+                        </div>
+                      )}
 
-                    <button
-                      type="submit"
-                      disabled={isSubmitting}
-                      className="w-full py-2.5 px-4 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 disabled:bg-slate-300 rounded-xl transition-colors shadow-sm mt-3 cursor-pointer"
-                    >
-                      {isSubmitting ? 'Verifying Admin Authority...' : 'Verify Admin Access'}
-                    </button>
-                  </form>
+                      <form onSubmit={handleAdminLogin} autoComplete="off" className="space-y-3">
+                        {isServerBackendAvailable && (
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              Admin User ID *
+                            </label>
+                            <input
+                              type="text"
+                              name="admin_login_id"
+                              required
+                              autoComplete="off"
+                              autoCapitalize="characters"
+                              spellCheck={false}
+                              data-lpignore="true"
+                              data-1p-ignore="true"
+                              value={adminUserNumber}
+                              onChange={(e) => setAdminUserNumber(e.target.value.toUpperCase())}
+                              placeholder="Enter Admin User ID"
+                              className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold uppercase text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                            />
+                          </div>
+                        )}
 
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
-                    <p className="font-semibold text-slate-800 mb-0.5">Security Notice:</p>
-                    <p>Customer accounts are strictly prevented from accessing admin controls or modifying wholesale settings.</p>
-                  </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            {isServerBackendAvailable ? 'Admin Password *' : 'Master Terminal / Owner PIN *'}
+                          </label>
+                          <input
+                            type="password"
+                            name="admin_login_password"
+                            required
+                            autoComplete="current-password"
+                            value={adminPin}
+                            onChange={(e) => setAdminPin(e.target.value)}
+                            placeholder="••••••••"
+                            className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold tracking-widest text-center text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                          />
+                          <span className="text-[10px] text-slate-400 mt-1 block text-center">
+                            {isServerBackendAvailable
+                              ? 'Verified on authoritative backend server with HttpOnly session'
+                              : 'Backend database unconfigured — offline preview terminal PIN only'}
+                          </span>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={isSubmitting}
+                          className="w-full py-2.5 px-4 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 disabled:bg-slate-300 rounded-xl transition-colors shadow-sm mt-3 cursor-pointer"
+                        >
+                          {isSubmitting ? 'Verifying Admin Authority...' : 'Verify Admin Access'}
+                        </button>
+                      </form>
+
+                      {isServerBackendAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdminError(null);
+                            setAdminUserNumber('');
+                            setAdminPin('');
+                            setShowAdminRecovery(true);
+                          }}
+                          className="w-full min-h-[40px] text-xs font-semibold text-[#143f2c] hover:underline cursor-pointer"
+                        >
+                          Owner Recovery Reset (One-Time Terminal Code)
+                        </button>
+                      )}
+
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
+                        <p className="font-semibold text-slate-800 mb-0.5">Security Notice:</p>
+                        <p>Customer accounts are strictly prevented from accessing admin controls or modifying wholesale settings.</p>
+                      </div>
+                    </>
+                  )}
                 </>
               )}
             </div>

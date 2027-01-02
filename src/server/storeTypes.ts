@@ -529,6 +529,57 @@ export interface AuthoritativeBackendStore {
     actorId: string;
   }): Promise<StoreActionResult<SafeAccountProfile>>;
 
+  // Admin Account & Security Settings (preserves immutable account.id)
+  getAdminAccountSecurityOverview(accountId: string): Promise<{
+    account: SafeAccountProfile;
+    passwordUpdatedAt: string | null;
+    history: Array<{
+      id: string;
+      action: string;
+      actorId: string;
+      actorRole: string;
+      createdAt: string;
+      summary: string;
+      previousUserNumber?: string | null;
+      newUserNumber?: string | null;
+    }>;
+  } | null>;
+  checkAdminUserNumberAvailability(
+    candidateUserNumber: string,
+    excludeAccountId: string
+  ): Promise<{ normalized: string; available: boolean; isCurrent: boolean }>;
+  updateAdminUserNumberInPlace(params: {
+    accountId: string;
+    newUserNumber: string;
+    actorId: string;
+  }): Promise<StoreActionResult<{ account: ServerAccount; previousUserNumber: string; revokedSessionCount: number }>>;
+  issueAdminRecoveryChallenge(params: {
+    targetUserNumber: string;
+    challengeHash: string;
+    expiresAt: string;
+    actorId: string;
+  }): Promise<StoreActionResult<{ accountId: string; userNumber: string; expiresAt: string }>>;
+  verifyAdminRecoveryChallenge(params: {
+    userNumber: string;
+    recoveryCode: string;
+    verifyChallengeFn: (code: string, storedHash: string | null | undefined) => Promise<boolean>;
+  }): Promise<StoreActionResult<{ accountId: string; userNumber: string; adminRoleCode: string; expiresAt: string }>>;
+  completeOwnerAuthorizedAdminReset(params: {
+    currentUserNumber: string;
+    recoveryCode: string;
+    newUserNumber: string;
+    newPasswordHash: string;
+    verifyChallengeFn: (code: string, storedHash: string | null | undefined) => Promise<boolean>;
+  }): Promise<
+    StoreActionResult<{
+      accountId: string;
+      previousUserNumber: string;
+      newUserNumber: string;
+      adminRoleCode: string;
+      revokedSessionCount: number;
+    }>
+  >;
+
   // Sessions & rate limits
   createSession(params: {
     accountId: string;

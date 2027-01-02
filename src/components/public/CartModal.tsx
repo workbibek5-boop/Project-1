@@ -567,7 +567,7 @@ export const CartModal: React.FC<CartModalProps> = ({ isOpen, onClose, onOpenAut
                       <button
                         type="button"
                         onClick={onClose}
-                        className="min-h-[44px] py-3 px-4 rounded-xl text-xs font-bold border border-[#d8d1c2] text-[#26364A] hover:bg-[#efebe0] cursor-pointer"
+                        className="min-h-[44px] py-3 px-4 rounded-lg text-xs font-bold border border-[#d8d1c2] text-[#1f2d27] hover:bg-[#efebe0] cursor-pointer"
                       >
                         Continue Shopping
                       </button>

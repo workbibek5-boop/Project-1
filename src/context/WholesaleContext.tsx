@@ -6,6 +6,7 @@
 import React, { createContext, useContext, useEffect, useState, useMemo, useRef } from 'react';
 import { validatePurchaseLimits } from '../utils/purchaseLimitEngine';
 import {
+  APPROVED_PACKAGE_PRICING,
   normalizePricingCategory,
   resolveCustomerCategoryRate,
   PricingCategoryKey,
@@ -938,7 +939,10 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const freshLiveProducts = dbProducts.map((cp) => mapClothingProductToStoreProduct(cp, submitPricingCat));
 
     // Backend price and limit revalidation (never trusting frontend-submitted total)
-    const categoryLimit = companySettings.categoryLimits[currentCustomer.category] || 200000;
+    const categoryLimit =
+      companySettings.categoryLimits[currentCustomer.category] ??
+      APPROVED_PACKAGE_PRICING[currentCustomer.category]?.basePurchaseLimitInr ??
+      0;
     let validatedSubtotal = 0;
     const orderItems: OrderItem[] = [];
 
@@ -969,8 +973,15 @@ export const WholesaleProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { success: false, error: `Product '${item.product.name}' is no longer available in wholesale inventory.` };
       }
 
+      if (!Number.isFinite(liveProduct.wholesalePriceNpr) || liveProduct.wholesalePriceNpr <= 0) {
+        return {
+          success: false,
+          error: `Product '${liveProduct.name}' cannot be purchased yet because its verified Master Selling Rate is pending Admin confirmation.`,
+        };
+      }
+
       const pieceQty = item.quantityPieces || item.quantityPacks || 1;
-      if (liveProduct.availableStock < pieceQty) {
+      if (!Number.isFinite(liveProduct.availableStock) || liveProduct.availableStock < pieceQty) {
         return { success: false, error: `Insufficient stock for '${liveProduct.name}'. Available: ${liveProduct.availableStock} pcs, requested: ${pieceQty} pcs.` };
       }
 

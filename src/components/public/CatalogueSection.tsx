@@ -9,7 +9,7 @@ import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
 import { clothingDb } from '../../db/indexedDb';
 import { safeStorage } from '../../utils/safeStorage';
 import { formatNpr } from '../../i18n';
-import { Search, Filter, ShoppingBag, Check, AlertTriangle, ShieldCheck, Phone, Package } from 'lucide-react';
+import { Search, Filter, ShoppingBag, Check, AlertTriangle, ShieldCheck, Phone, Package, ArrowUpDown } from 'lucide-react';
 import { Product, CustomerCategory, EntitlementLedgerRecord } from '../../types';
 import { validatePurchaseLimits, computePurchaseLimitSummary } from '../../utils/purchaseLimitEngine';
 import {
@@ -17,6 +17,15 @@ import {
   normalizePricingCategory,
   resolveCustomerCategoryRate,
 } from '../../utils/categoryPricing';
+import {
+  LiquidHeart,
+  OriginAwareMenu,
+  SearchExpander,
+  SkeletonImage,
+  TabPillGuide,
+  ToggleSquash,
+  VelocityTiltCard,
+} from '../common/ElevaInteractions';
 
 interface CatalogueSectionProps {
   currentCategory?: CustomerCategory;
@@ -29,6 +38,8 @@ interface CatalogueProductCardProps {
   hideTierPricing?: boolean;
   activeSerial: string;
   isAdded: boolean;
+  isWishlisted: boolean;
+  onToggleWishlist: (prod: Product) => void;
   onAddToCart: (prod: Product, qty: number, size: string, color: string) => void;
   onWhatsAppEnquiry: (prod: Product) => void;
 }
@@ -39,6 +50,8 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
   hideTierPricing,
   activeSerial,
   isAdded,
+  isWishlisted,
+  onToggleWishlist,
   onAddToCart,
   onWhatsAppEnquiry,
 }) => {
@@ -54,7 +67,6 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
   const [chosenSize, setChosenSize] = useState<string>(sizes[0] || 'Standard');
   const [chosenColor, setChosenColor] = useState<string>(colors[0] || 'Standard');
   const [currentQty, setCurrentQty] = useState<number>(1);
-  const [imgFailed, setImgFailed] = useState<boolean>(false);
 
   const effectiveSize = sizes.includes(chosenSize) ? chosenSize : sizes[0] || 'Standard';
   const effectiveColor = colors.includes(chosenColor) ? chosenColor : colors[0] || 'Standard';
@@ -71,50 +83,54 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
   const lineTotal = prod.wholesalePriceNpr * currentQty;
 
   return (
-    <div className="bg-white border border-[#d8d1c2] rounded-2xl overflow-hidden shadow-2xs flex flex-col justify-between hover:border-[#c6a87b]/40 hover:shadow-md transition-colors">
-      {/* Product Image & Badges */}
-      <div className="relative aspect-[3/4] bg-[#efebe0]/60 overflow-hidden">
-        {!imgFailed && prod.images[0] ? (
-          <img
-            src={prod.images[0]}
+    <VelocityTiltCard className="h-full" maxDeg={2.4}>
+      <div className="bg-white border border-[#d8d1c2] rounded-2xl overflow-hidden shadow-2xs flex flex-col justify-between h-full hover:border-[#c6a87b]/55 hover:shadow-md transition-colors">
+        {/* Product Image & Badges */}
+        <div className="relative aspect-[3/4] bg-[#efebe0]/60 overflow-hidden">
+          <SkeletonImage
+            src={prod.images[0] || ''}
             alt={prod.name}
+            wrapperClassName="w-full h-full"
             className="w-full h-full object-cover object-top transition-transform duration-300 hover:scale-[1.02]"
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgFailed(true)}
+            fallback={
+              <div className="w-full h-full flex flex-col items-center justify-center bg-[#efebe0] text-[#143f2c]/60 p-4 text-center">
+                <Package className="w-10 h-10 mb-2" />
+                <span className="text-xs font-mono font-bold text-[#143f2c]">{prod.sku}</span>
+                <span className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">{prod.category}</span>
+              </div>
+            }
           />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center bg-[#efebe0] text-[#143f2c]/60 p-4 text-center">
-            <Package className="w-10 h-10 mb-2" />
-            <span className="text-xs font-mono font-bold text-[#143f2c]">{prod.sku}</span>
-            <span className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">{prod.category}</span>
+          <div className="absolute top-3 left-3 bg-[#143f2c]/90 text-white text-[11px] font-mono px-2.5 py-0.5 rounded-lg border border-white/15">
+            {prod.sku}
           </div>
-        )}
-        <div className="absolute top-3 left-3 bg-[#143f2c]/90 text-white text-[11px] font-mono px-2.5 py-0.5 rounded-lg border border-white/15">
-          {prod.sku}
-        </div>
-        <div className="absolute top-3 right-3 bg-white/95 text-[#143f2c] text-[11px] font-bold px-2 py-0.5 rounded-lg shadow-xs border border-[#d8d1c2]">
-          MOQ: {prod.minOrderQuantity} {prod.minOrderQuantity === 1 ? 'pc' : 'pcs'}
-        </div>
+          <div className="absolute top-3 right-3 flex flex-col items-end gap-1.5">
+            <LiquidHeart
+              active={isWishlisted}
+              onToggle={() => onToggleWishlist(prod)}
+              ariaLabel={isWishlisted ? `Remove ${prod.name} from wishlist` : `Save ${prod.name} to wishlist`}
+            />
+          </div>
 
-        {/* Stock Status Badge */}
-        <div className="absolute bottom-3 left-3">
-          {isOutOfStock ? (
-            <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold shadow-xs">
-              Out of Stock
+          {/* Stock & MOQ Footer Overlay */}
+          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+            {isOutOfStock ? (
+              <span className="px-2.5 py-0.5 rounded-md bg-rose-700 text-white text-[10px] font-bold shadow-xs">
+                Out of Stock
+              </span>
+            ) : isLowStock ? (
+              <span className="px-2.5 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-bold shadow-xs">
+                Low Stock ({prod.availableStock} left)
+              </span>
+            ) : (
+              <span className="px-2.5 py-0.5 rounded-md bg-[#143f2c] text-[#efebe0] text-[10px] font-semibold shadow-xs">
+                In Stock ({prod.availableStock} pcs)
+              </span>
+            )}
+            <span className="bg-white/95 text-[#143f2c] text-[10px] font-bold px-2 py-0.5 rounded-md shadow-xs border border-[#d8d1c2]">
+              MOQ: {prod.minOrderQuantity}
             </span>
-          ) : isLowStock ? (
-            <span className="px-2.5 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-bold shadow-xs">
-              Low Stock ({prod.availableStock} left)
-            </span>
-          ) : (
-            <span className="px-2.5 py-0.5 rounded-md bg-[#143f2c] text-[#efebe0] text-[10px] font-semibold shadow-xs">
-              In Stock ({prod.availableStock} pcs)
-            </span>
-          )}
+          </div>
         </div>
-      </div>
 
       {/* Details */}
       <div className="p-5 flex-1 flex flex-col justify-between">
@@ -229,6 +245,12 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
                         Wholesale Login Required
                       </span>
                     </div>
+                  ) : prod.wholesalePriceNpr <= 0 ? (
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <span className="text-xs font-semibold text-amber-900 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                        Price pending Admin setup
+                      </span>
+                    </div>
                   ) : (
                     <div className="flex items-baseline gap-1.5">
                       <span className="text-lg sm:text-xl font-bold font-mono text-[#143f2c] tabular-nums">
@@ -245,7 +267,7 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
                   <span className="font-mono font-bold text-[#143f2c] tabular-nums">
                     {hideTierPricing && !activeSerial
                       ? `${variantStock} pcs`
-                      : currentQty > 1 ? formatNpr(lineTotal) : `${variantStock} pcs`}
+                      : currentQty > 1 && prod.wholesalePriceNpr > 0 ? formatNpr(lineTotal) : `${variantStock} pcs`}
                   </span>
                 </div>
               </div>
@@ -253,11 +275,11 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
               <div className="space-y-2">
                 <button
                   onClick={() => onAddToCart(prod, Math.min(currentQty, variantStock), effectiveSize, effectiveColor)}
-                  disabled={isOutOfStock || isVariantOutOfStock}
+                  disabled={isOutOfStock || isVariantOutOfStock || prod.wholesalePriceNpr <= 0}
                   className={`w-full min-h-[44px] py-2.5 px-4 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                     isAdded
                       ? 'bg-emerald-600 text-white shadow-xs'
-                      : isOutOfStock || isVariantOutOfStock
+                      : isOutOfStock || isVariantOutOfStock || prod.wholesalePriceNpr <= 0
                       ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-[#d8d1c2]'
                       : 'bg-[#143f2c] hover:bg-[#143f2c]/90 text-white shadow-2xs hover:shadow-xs'
                   }`}
@@ -267,8 +289,10 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
                       <Check className="w-4 h-4 text-white" />
                       <span>Added {currentQty} pc(s) to Cart</span>
                     </>
+                  ) : prod.wholesalePriceNpr <= 0 ? (
+                    <span>Pricing Pending Configuration</span>
                   ) : isOutOfStock ? (
-                    <span>Currently Sold Out</span>
+                    <span>Awaiting Verified Stock</span>
                   ) : isVariantOutOfStock ? (
                     <span>Sold Out in {effectiveSize} / {effectiveColor}</span>
                   ) : (
@@ -292,7 +316,8 @@ const CatalogueProductCard: React.FC<CatalogueProductCardProps> = React.memo(({
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </VelocityTiltCard>
   );
 });
 
@@ -307,7 +332,12 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCollection, setSelectedCollection] = useState<'All' | 'Men’s Collection' | 'Women’s Collection'>('All');
+  const [selectedProductType, setSelectedProductType] = useState<'All' | 'Formal' | 'Casual' | 'Ethnic'>('All');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'default' | 'price_asc' | 'price_desc' | 'stock_desc'>('default');
+  const [wishlistMap, setWishlistMap] = useState<Record<string, string>>({});
+  const [wishlistNotice, setWishlistNotice] = useState<string | null>(null);
   const [addedItemNotice, setAddedItemNotice] = useState<string | null>(null);
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [customerEntitlement, setCustomerEntitlement] = useState<EntitlementLedgerRecord | null>(null);
@@ -366,7 +396,62 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
   // Reset pagination when filters change
   useEffect(() => {
     setVisibleCount(INITIAL_PAGE_SIZE);
-  }, [searchQuery, selectedCategory]);
+  }, [searchQuery, selectedCollection, selectedProductType, selectedCategory, inStockOnly, sortBy]);
+
+  // Load real persisted wishlist from IndexedDB for signed-in buyer
+  useEffect(() => {
+    const ownerSerial = (activeSerial || '').trim().toUpperCase();
+    if (!ownerSerial) {
+      setWishlistMap({});
+      return;
+    }
+    let mounted = true;
+    clothingDb
+      .getWishlist(ownerSerial)
+      .then((items) => {
+        if (!mounted) return;
+        const map: Record<string, string> = {};
+        for (const it of items) map[it.productId] = it.id;
+        setWishlistMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [activeSerial]);
+
+  const handleToggleWishlist = useCallback(
+    async (prod: Product) => {
+      const ownerSerial = (activeSerial || '').trim().toUpperCase();
+      if (!ownerSerial) {
+        setWishlistNotice('Sign in with your Member User ID to save designs to your wishlist.');
+        setTimeout(() => setWishlistNotice(null), 3200);
+        return;
+      }
+      setWishlistNotice(null);
+      const existingWishId = wishlistMap[prod.id];
+      if (existingWishId) {
+        await clothingDb.removeFromWishlist(existingWishId);
+        setWishlistMap((prev) => {
+          const next = { ...prev };
+          delete next[prod.id];
+          return next;
+        });
+      } else {
+        const created = await clothingDb.addToWishlist({
+          userNumber: ownerSerial,
+          productId: prod.id,
+          productName: prod.name,
+          sku: prod.sku,
+          category: prod.category,
+          imageUrl: prod.images[0] || '',
+          fabric: prod.fabricComposition,
+        });
+        setWishlistMap((prev) => ({ ...prev, [prod.id]: created.id }));
+      }
+    },
+    [activeSerial, wishlistMap]
+  );
 
   // Resolve customer's authoritative pricing category (Admin-assigned only — never switchable by buyer)
   const resolvedPricingCategory = useMemo(
@@ -397,27 +482,43 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
         const colors = Array.from(new Set(cp.variants.map((v) => v.color).filter(Boolean)));
         const sizes = Array.from(new Set(cp.variants.map((v) => v.size).filter(Boolean)));
         const rateInfo = resolveCustomerCategoryRate(cp, resolvedPricingCategory);
+        const resolvedDept =
+          cp.department ||
+          (cp.category.toLowerCase().startsWith('women') ? 'Women’s Collection' : 'Men’s Collection');
+        const resolvedType: 'Formal' | 'Casual' | 'Ethnic' =
+          cp.productType ||
+          (cp.collectionOccasion?.toLowerCase().includes('ethnic') ||
+          ['kurta', 'lehenga'].some((k) => cp.category.toLowerCase().includes(k))
+            ? 'Ethnic'
+            : cp.collectionOccasion?.toLowerCase().includes('casual') ||
+              ['casual', 'jeans', 't-shirt', 'puffer', 'saree'].some((k) => cp.category.toLowerCase().includes(k))
+            ? 'Casual'
+            : 'Formal');
         return {
           id: cp.id,
           sku: cp.sku,
           name: cp.name,
           description:
-            [cp.collectionOccasion, cp.department, cp.designStyleCode ? `Code: ${cp.designStyleCode}` : null]
+            cp.description ||
+            [cp.collectionOccasion, resolvedDept, cp.designStyleCode ? `Code: ${cp.designStyleCode}` : null]
               .filter(Boolean)
-              .join(' · ') || 'Premium wholesale garment assortment',
+              .join(' · ') ||
+            'ELEVA Textile Pvt. Ltd. wholesale garment',
           category: cp.category || 'Garments',
-          images: cp.imageUrl
-            ? [cp.imageUrl]
-            : [],
+          department: resolvedDept,
+          productType: resolvedType,
+          gstRate: cp.gstRate,
+          isFeatured: Boolean(cp.isFeatured),
+          images: cp.imageUrl ? [cp.imageUrl] : [],
           // Strictly expose ONLY the customer's assigned category rate — never attach other categories' rates
           wholesalePriceNpr: rateInfo.price,
           availableStock: cp.totalStock,
           minOrderQuantity: cp.packSizePieces || 1,
           maxOrderQuantity: cp.maxOrderQuantity,
           purchaseLimitCap: cp.purchaseLimitCap,
-          fabricComposition: cp.fabric || '100% Combed Cotton / High-Grade Fabric',
-          sizeRun: sizes.length > 0 ? sizes.join(', ') : 'Assorted S-XXL',
-          colorVariants: colors.length > 0 ? colors : ['Assorted'],
+          fabricComposition: cp.fabric || 'Admin to configure',
+          sizeRun: sizes.length > 0 ? sizes.join(', ') : 'Admin to configure',
+          colorVariants: colors.length > 0 ? colors : ['Standard'],
           variants: cp.variants,
           isActive: cp.isActive,
           createdAt: cp.createdAt,
@@ -427,19 +528,24 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
   }, [centralProducts, activeCategory, resolvedPricingCategory]);
 
   const menProducts = useMemo(
-    () => liveProducts.filter((p) => p.category.toLowerCase().startsWith('men')),
+    () => liveProducts.filter((p) => (p.department || '').toLowerCase().startsWith('men')),
     [liveProducts]
   );
   const womenProducts = useMemo(
-    () => liveProducts.filter((p) => p.category.toLowerCase().startsWith('women')),
+    () => liveProducts.filter((p) => (p.department || '').toLowerCase().startsWith('women')),
     [liveProducts]
   );
 
   const collectionProducts = useMemo(() => {
-    if (selectedCollection === 'Men’s Collection') return menProducts;
-    if (selectedCollection === 'Women’s Collection') return womenProducts;
-    return liveProducts;
-  }, [liveProducts, menProducts, womenProducts, selectedCollection]);
+    const byDept =
+      selectedCollection === 'Men’s Collection'
+        ? menProducts
+        : selectedCollection === 'Women’s Collection'
+        ? womenProducts
+        : liveProducts;
+    if (selectedProductType === 'All') return byDept;
+    return byDept.filter((p) => p.productType === selectedProductType);
+  }, [liveProducts, menProducts, womenProducts, selectedCollection, selectedProductType]);
 
   const categories = useMemo(
     () => ['All', ...Array.from(new Set(collectionProducts.map((p) => p.category)))],
@@ -448,17 +554,24 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return collectionProducts.filter((p) => {
+    const list = collectionProducts.filter((p) => {
       const matchesCategory = selectedCategory === 'All' || p.category === selectedCategory;
+      const matchesStock = !inStockOnly || p.availableStock > 0;
       const matchesSearch =
         !q ||
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.fabricComposition.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q);
-      return matchesCategory && matchesSearch;
+        p.category.toLowerCase().includes(q) ||
+        (p.department || '').toLowerCase().includes(q) ||
+        (p.productType || '').toLowerCase().includes(q);
+      return matchesCategory && matchesStock && matchesSearch;
     });
-  }, [collectionProducts, selectedCategory, searchQuery]);
+    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.wholesalePriceNpr - b.wholesalePriceNpr);
+    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.wholesalePriceNpr - a.wholesalePriceNpr);
+    if (sortBy === 'stock_desc') return [...list].sort((a, b) => b.availableStock - a.availableStock);
+    return list;
+  }, [collectionProducts, selectedCategory, searchQuery, inStockOnly, sortBy]);
 
   const displayedProducts = useMemo(
     () => filteredProducts.slice(0, visibleCount),
@@ -638,61 +751,108 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
         </div>
       )}
 
-      {/* Separate Store Catalogues: All | Men’s | Women’s (live counts from database) */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#d8d1c2] pb-2.5">
-        {(['All', 'Men’s Collection', 'Women’s Collection'] as const).map((col) => (
+      {wishlistNotice && (
+        <div className="p-3 bg-[#efebe0] border border-[#c6a87b]/60 rounded-xl text-xs text-[#143f2c] flex items-center justify-between gap-2">
+          <span>{wishlistNotice}</span>
           <button
-            key={col}
             type="button"
-            onClick={() => {
+            onClick={() => setWishlistNotice(null)}
+            className="min-h-[36px] px-2 font-bold hover:underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Separate Store Catalogues: Sliding Tab Pill Guide */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#d8d1c2] pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <TabPillGuide<'All' | 'Men’s Collection' | 'Women’s Collection'>
+            ariaLabel="Catalogue department filter"
+            value={selectedCollection}
+            onChange={(col) => {
               setSelectedCollection(col);
+              setSelectedProductType('All');
               setSelectedCategory('All');
             }}
-            className={`min-h-[38px] px-4 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap transition-colors cursor-pointer ${
-              selectedCollection === col
-                ? 'bg-[#143f2c] text-[#efebe0]'
-                : 'bg-white border border-[#d8d1c2] text-[#143f2c] hover:bg-[#efebe0]'
-            }`}
-          >
-            {col === 'All'
-              ? `All Catalogues (${liveProducts.length})`
-              : col === 'Men’s Collection'
-              ? `Men’s Catalogue (${menProducts.length})`
-              : `Women’s Catalogue (${womenProducts.length})`}
-          </button>
-        ))}
-      </div>
+            options={[
+              { id: 'All', label: 'All Catalogues', count: liveProducts.length },
+              { id: 'Men’s Collection', label: 'Men’s', count: menProducts.length },
+              { id: 'Women’s Collection', label: 'Women’s', count: womenProducts.length },
+            ]}
+          />
 
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row items-center gap-3">
-        {/* Search Input */}
-        <div className="relative w-full sm:w-96">
-          <Search className="w-4 h-4 text-[#143f2c] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by SKU, garment name, fabric..."
-            className="w-full min-h-[44px] bg-white border border-[#d8d1c2] rounded-xl pl-10 pr-4 py-2 text-xs sm:text-sm text-[#26364A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#c6a87b] focus:border-[#c6a87b]"
+          <TabPillGuide<'All' | 'Formal' | 'Casual' | 'Ethnic'>
+            ariaLabel="Catalogue product type filter"
+            size="sm"
+            variant="cream"
+            value={selectedProductType}
+            onChange={(tp) => {
+              setSelectedProductType(tp);
+              setSelectedCategory('All');
+            }}
+            options={[
+              { id: 'All', label: 'All Types' },
+              { id: 'Formal', label: 'Formal' },
+              { id: 'Casual', label: 'Casual' },
+              { id: 'Ethnic', label: 'Ethnic' },
+            ]}
           />
         </div>
 
-        {/* Category Filter Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full pb-1 sm:pb-0">
-          <Filter className="w-4 h-4 text-slate-400 shrink-0 ml-1 mr-1" />
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setSelectedCategory(cat)}
-              className={`min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap transition-colors cursor-pointer ${
-                selectedCategory === cat
-                  ? 'bg-[#143f2c] text-white shadow-xs'
-                  : 'bg-white border border-[#d8d1c2] text-[#26364A] hover:bg-[#efebe0]'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <ToggleSquash
+            checked={inStockOnly}
+            onChange={setInStockOnly}
+            label="In Stock Only"
+          />
+
+          <OriginAwareMenu
+            triggerAriaLabel="Sort catalogue products"
+            triggerClassName="min-h-[44px] px-3.5 rounded-xl bg-white border border-[#d8d1c2] text-[#143f2c] hover:bg-[#efebe0] inline-flex items-center gap-1.5 text-xs font-semibold transition-colors"
+            triggerLabel={
+              <>
+                <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {sortBy === 'price_asc'
+                    ? 'Price: Low–High'
+                    : sortBy === 'price_desc'
+                    ? 'Price: High–Low'
+                    : sortBy === 'stock_desc'
+                    ? 'Most Stock'
+                    : 'Sort'}
+                </span>
+              </>
+            }
+            items={[
+              { label: 'Default Order', onSelect: () => setSortBy('default'), tone: sortBy === 'default' ? 'accent' : 'default' },
+              { label: 'Price: Low to High', onSelect: () => setSortBy('price_asc'), tone: sortBy === 'price_asc' ? 'accent' : 'default' },
+              { label: 'Price: High to Low', onSelect: () => setSortBy('price_desc'), tone: sortBy === 'price_desc' ? 'accent' : 'default' },
+              { label: 'Stock: High to Low', onSelect: () => setSortBy('stock_desc'), tone: sortBy === 'stock_desc' ? 'accent' : 'default' },
+            ]}
+          />
+        </div>
+      </div>
+
+      {/* Expandable Search & Scrollable Category Pill Guide */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <SearchExpander
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search by SKU, garment name, fabric..."
+          label="Search catalogue products"
+        />
+
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto eleva-no-scrollbar">
+          <Filter className="w-4 h-4 text-[#143f2c]/60 shrink-0 ml-1" />
+          <TabPillGuide<string>
+            ariaLabel="Product categories"
+            size="sm"
+            variant="cream"
+            value={selectedCategory}
+            onChange={setSelectedCategory}
+            options={categories.map((cat) => ({ id: cat, label: cat }))}
+          />
         </div>
       </div>
 
@@ -714,6 +874,8 @@ export const CatalogueSection: React.FC<CatalogueSectionProps> = ({
                 hideTierPricing={settings.hideTierPricing}
                 activeSerial={activeSerial}
                 isAdded={addedItemNotice === prod.id}
+                isWishlisted={Boolean(wishlistMap[prod.id])}
+                onToggleWishlist={handleToggleWishlist}
                 onAddToCart={handleAdd}
                 onWhatsAppEnquiry={handleWhatsAppEnquiry}
               />

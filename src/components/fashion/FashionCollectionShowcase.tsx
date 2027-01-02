@@ -7,6 +7,7 @@ import React, { useState, useMemo } from 'react';
 import { useClothingWholesale } from '../../context/ClothingWholesaleContext';
 import { ClothingProduct, ProductVariant } from '../../db/indexedDb';
 import {
+  ALL_FASHION_CATEGORIES,
   FASHION_DEPARTMENTS,
   FASHION_HIERARCHY,
   COMMON_FABRICS,
@@ -46,6 +47,7 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
   const { products, settings } = useClothingWholesale();
 
   const [selectedDept, setSelectedDept] = useState<string>('All');
+  const [selectedSection, setSelectedSection] = useState<'All' | 'Formal' | 'Casual' | 'Ethnic'>('All');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedFabric, setSelectedFabric] = useState<string>('All');
   const [selectedOccasion, setSelectedOccasion] = useState<string>('All');
@@ -123,12 +125,33 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
     });
   }, [products, selectedDept, selectedCategory, selectedFabric, selectedOccasion, debouncedSearch]);
 
+  const matchingCategoryCards = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
+    return ALL_FASHION_CATEGORIES.filter((c) => {
+      if (selectedDept !== 'All' && c.department !== selectedDept) return false;
+      if (selectedCategory !== 'All' && c.category !== selectedCategory) return false;
+      if (selectedSection !== 'All') {
+        const mapped = c.section === 'Formal' ? 'Formal' : c.subGroup === 'Ethnic' ? 'Ethnic' : 'Casual';
+        if (mapped !== selectedSection) return false;
+      }
+      if (selectedFabric !== 'All' && !c.commonFabrics.some((f) => f.toLowerCase().includes(selectedFabric.toLowerCase()))) {
+        return false;
+      }
+      if (q) {
+        return (
+          c.category.toLowerCase().includes(q) ||
+          c.department.toLowerCase().includes(q) ||
+          c.code.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [selectedDept, selectedSection, selectedCategory, selectedFabric, debouncedSearch]);
+
   const departmentIcons: Record<string, string> = {
-    'Formal & Western Wear': '👔',
-    'Women’s Ethnic Wear': '🥻',
-    'Dresses & Fashion': '👗',
-    'Men’s Traditional Wear': '👳',
-    'Textiles & Fabrics': '🧵',
+    'Men’s Collection': '👔',
+    'Women’s Collection': '👗',
   };
 
   return (
@@ -194,12 +217,13 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
 
         {FASHION_DEPARTMENTS.map((dept) => {
           const isSelected = selectedDept === dept;
-          const count = deptCounts[dept] || 0;
+          const catCount = ALL_FASHION_CATEGORIES.filter((c) => c.department === dept).length;
           return (
             <button
               key={dept}
               onClick={() => {
                 setSelectedDept(dept);
+                setSelectedSection('All');
                 setSelectedCategory('All');
               }}
               className={`px-4 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer shadow-2xs ${
@@ -211,8 +235,32 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
               <span>{departmentIcons[dept] || '✨'}</span>
               <span>{dept}</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] ${isSelected ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-100 text-slate-600'}`}>
-                {count}
+                {catCount}
               </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Section Filter (Formal / Casual / Ethnic) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(['All', 'Formal', 'Casual', 'Ethnic'] as const).map((sec) => {
+          const active = selectedSection === sec;
+          return (
+            <button
+              key={sec}
+              type="button"
+              onClick={() => {
+                setSelectedSection(sec);
+                setSelectedCategory('All');
+              }}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                active
+                  ? 'bg-[#143f2c] text-[#efebe0] border-[#143f2c]'
+                  : 'bg-white text-[#143f2c] border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {sec === 'All' ? 'All Sections' : sec}
             </button>
           );
         })}
@@ -334,26 +382,64 @@ export const FashionCollectionShowcase: React.FC<FashionCollectionShowcaseProps>
         )}
       </div>
 
-      {/* 4. Product Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredProducts.length === 0 ? (
-          <div className="col-span-full py-16 text-center bg-white border border-slate-200 rounded-3xl p-8 space-y-3">
-            <Package className="w-12 h-12 text-slate-300 mx-auto" />
-            <h3 className="text-base font-bold text-slate-800">No Fashion Pieces Found</h3>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              No products match your selected department, category, or search filter. Try clearing filters or add a new piece to this collection.
-            </p>
+      {/* 4. Product Cards Grid (or Authoritative 15-Category Catalogue when no priced SKUs added yet) */}
+      {filteredProducts.length === 0 && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#efebe0]/60 border border-[#c6a87b]/40 rounded-2xl p-4">
+            <div>
+              <h2 className="text-sm font-bold text-[#143f2c]">
+                Active ELEVA Catalogue Categories ({matchingCategoryCards.length})
+              </h2>
+              <p className="text-xs text-[#143f2c]/75 mt-0.5">
+                Obsolete seeded dummy products have been removed. Add real priced SKUs and stock quantities via Admin — no prices or inventory are pre-invented.
+              </p>
+            </div>
             {onOpenAddProduct && (
               <button
                 onClick={() => onOpenAddProduct(selectedDept !== 'All' ? selectedDept : undefined)}
-                className="mt-2 px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 bg-[#143f2c] text-[#efebe0] rounded-xl text-xs font-bold hover:bg-[#143f2c]/90 inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Plus className="w-4 h-4 text-amber-400" />
-                <span>Add Product to {selectedDept === 'All' ? 'Collection' : selectedDept}</span>
+                <Plus className="w-4 h-4 text-[#c6a87b]" />
+                <span>Add Priced Product</span>
               </button>
             )}
           </div>
-        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {matchingCategoryCards.map((cat) => (
+              <div
+                key={cat.code}
+                className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col"
+              >
+                <div className="aspect-[3/4] bg-[#efebe0] overflow-hidden">
+                  <img
+                    src={cat.imageUrl}
+                    alt={cat.alt}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
+                    className={`w-full h-full object-cover ${cat.objectPosition || 'object-top'}`}
+                  />
+                </div>
+                <div className="p-4 space-y-1.5 flex-1 flex flex-col justify-between">
+                  <div>
+                    <div className="text-[11px] font-medium text-[#143f2c]/65">
+                      {cat.department} · {cat.section === 'Formal' ? 'Formal' : cat.subGroup === 'Ethnic' ? 'Ethnic' : 'Casual'}
+                    </div>
+                    <h3 className="text-sm font-bold text-[#143f2c] mt-0.5">{cat.category}</h3>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">{cat.description}</p>
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 text-[11px] font-medium text-amber-800">
+                    Price &amp; stock awaiting Admin entry
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {filteredProducts.length === 0 ? null : (
           filteredProducts.map((p) => {
             const isTextile = p.unit === 'metres' || p.unit === 'rolls';
             const hasLowStock = p.variants.some(

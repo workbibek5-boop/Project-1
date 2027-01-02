@@ -18,6 +18,7 @@ import {
   PackageOpen,
   Check,
 } from 'lucide-react';
+import { LiquidHeart, SkeletonImage } from '../common/ElevaInteractions';
 
 interface WishlistSectionProps {
   currentUser: SerialUserAccount | null;
@@ -160,22 +161,20 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                 <div>
                   {/* Image banner */}
                   <div className="relative aspect-[3/4] bg-[#efebe0] overflow-hidden">
-                    <img
+                    <SkeletonImage
                       src={item.imageUrl || prod?.imageUrl || '/images/catalogue/eleva_model_hero.jpg'}
                       alt={item.productName}
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
+                      wrapperClassName="w-full h-full"
                       className="w-full h-full object-cover object-top"
                     />
-                    <button
-                      onClick={() => handleRemove(item.id)}
-                      className="absolute top-3 right-3 p-2 bg-white/90 hover:bg-rose-50 text-slate-500 hover:text-rose-600 rounded-xl shadow-xs transition-colors cursor-pointer"
-                      title="Remove from wishlist"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                    <div className="absolute top-3 left-3 px-2 py-0.5 bg-slate-900/85 text-white font-mono text-[11px] rounded font-bold">
+                    <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                      <LiquidHeart
+                        active={true}
+                        onToggle={() => handleRemove(item.id)}
+                        ariaLabel={`Remove ${item.productName} from wishlist`}
+                      />
+                    </div>
+                    <div className="absolute top-3 left-3 px-2 py-0.5 bg-[#143f2c]/90 text-[#efebe0] font-mono text-[11px] rounded font-bold">
                       {item.sku}
                     </div>
                   </div>

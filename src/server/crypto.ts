@@ -115,6 +115,50 @@ export async function verifyActivationCode(
 }
 
 /**
+ * Generates a high-entropy (120-bit) single-use owner recovery challenge code
+ * formatted in 4-character groups with visually ambiguous characters excluded.
+ */
+export function generateAdminRecoveryCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const totalLen = 24;
+  const max = Math.floor(256 / alphabet.length) * alphabet.length;
+  const chars: string[] = [];
+  while (chars.length < totalLen) {
+    const byte = crypto.randomBytes(1)[0];
+    if (byte >= max) continue;
+    chars.push(alphabet[byte % alphabet.length]);
+  }
+  return chars.join('').match(/.{1,4}/g)!.join('-');
+}
+
+export function normalizeAdminRecoveryCode(code: string): string {
+  return String(code || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Domain-separated scrypt hash for one-time Admin recovery challenges.
+ * Cannot be replayed as customer activation code or login password hash.
+ */
+export async function hashAdminRecoveryCode(code: string): Promise<string> {
+  const normalized = normalizeAdminRecoveryCode(code);
+  if (normalized.length < 16) {
+    throw new Error('Admin recovery code must be at least 16 alphanumeric characters.');
+  }
+  return hashPasswordScrypt(`admin-recovery:${normalized}`);
+}
+
+export async function verifyAdminRecoveryCode(
+  code: string,
+  storedHash: string | null | undefined
+): Promise<boolean> {
+  const normalized = normalizeAdminRecoveryCode(code);
+  if (normalized.length < 16 || !storedHash) return false;
+  return verifyPasswordScrypt(`admin-recovery:${normalized}`, storedHash);
+}
+
+/**
  * Generates a cryptographically strong temporary password containing uppercase,
  * lowercase, digits, and a symbol, omitting visually ambiguous characters (0/O, 1/l/I).
  */

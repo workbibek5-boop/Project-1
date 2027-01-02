@@ -33,19 +33,19 @@ export function createDefaultBusinessRuleConfig(): BusinessRuleConfig {
   const pkgC: PackageRuleDefinition = {
     packageCode: 'C',
     displayName: AUTHORITATIVE_CATEGORY_RULES.C.name,
-    priceBeforeGst: paiseToInr(splitC.basePricePaise), // ₹1,01,000
-    gstPercent: splitC.gstBps / 100, // 12%
-    stockCostAllocation: paiseToInr(splitC.productAllocationPaise), // 25% = ₹25,250
-    commissionPoolAllocation: paiseToInr(splitC.rapidMoneyPaise + splitC.directUplinePaise + splitC.levelPoolL1ToL5Paise), // Rebate ₹20,810 + Direct ₹17,910 + L1-L5 ₹36,360 = ₹75,080
+    priceBeforeGst: paiseToInr(splitC.basePricePaise), // ₹1,01,000 (ex-GST)
+    gstPercent: 12, // 12% GST → ₹1,13,120 total payable
+    stockCostAllocation: paiseToInr(splitC.basePricePaise), // ₹1,01,000 Purchase Limit
+    commissionPoolAllocation: paiseToInr(splitC.rapidMoneyPaise + splitC.directUplinePaise + splitC.levelPoolL1ToL5Paise),
     companyProfitAllocation: 0,
-    unallocatedReserveAllocation: paiseToInr(splitC.remainingBeforeWholeTeamBonusPaise), // ₹670 before 1% WTBV (−₹340 shortfall)
+    unallocatedReserveAllocation: paiseToInr(splitC.remainingBeforeWholeTeamBonusPaise),
     directUplineAmount: paiseToInr(splitC.directUplinePaise), // ₹17,910 to Sponsor
     binaryBvCredit: 0, // Legacy Binary disabled
     commissionEligible: true,
     rapidMoneyEligible: true,
     allowUpgradeToC: false,
     upgradeToCRequiresDelta: false,
-    entitlementMaxOrderValueNpr: 200000,
+    entitlementMaxOrderValueNpr: 101000, // Fixed ex-GST Purchase Limit
     entitlementPriceLockEnabled: true,
     entitlementProductQuotas: [],
   };
@@ -53,19 +53,19 @@ export function createDefaultBusinessRuleConfig(): BusinessRuleConfig {
   const pkgB: PackageRuleDefinition = {
     packageCode: 'B',
     displayName: AUTHORITATIVE_CATEGORY_RULES.B.name,
-    priceBeforeGst: paiseToInr(splitB.basePricePaise), // ₹35,000
-    gstPercent: splitB.gstBps / 100, // 12%
-    stockCostAllocation: paiseToInr(splitB.productAllocationPaise), // 25% = ₹8,750
-    commissionPoolAllocation: paiseToInr(splitB.rapidMoneyPaise + splitB.directUplinePaise + splitB.levelPoolL1ToL5Paise), // Rebate ₹7,211 + Direct ₹6,206.44 + L1-L5 ₹12,600 = ₹26,017.44
+    priceBeforeGst: paiseToInr(splitB.basePricePaise), // ₹35,000 (ex-GST)
+    gstPercent: 12, // 12% GST → ₹39,200 total payable
+    stockCostAllocation: paiseToInr(splitB.basePricePaise), // ₹35,000 Purchase Limit
+    commissionPoolAllocation: paiseToInr(splitB.rapidMoneyPaise + splitB.directUplinePaise + splitB.levelPoolL1ToL5Paise),
     companyProfitAllocation: 0,
-    unallocatedReserveAllocation: paiseToInr(splitB.remainingBeforeWholeTeamBonusPaise), // ₹232.56 before 1% WTBV (−₹117.44 shortfall)
+    unallocatedReserveAllocation: paiseToInr(splitB.remainingBeforeWholeTeamBonusPaise),
     directUplineAmount: paiseToInr(splitB.directUplinePaise), // ₹6,206.44 to Sponsor
     binaryBvCredit: 0, // Legacy Binary disabled
     commissionEligible: true,
     rapidMoneyEligible: true,
     allowUpgradeToC: true,
     upgradeToCRequiresDelta: true,
-    entitlementMaxOrderValueNpr: 75000,
+    entitlementMaxOrderValueNpr: 35000, // Fixed ex-GST Purchase Limit
     entitlementPriceLockEnabled: true,
     entitlementProductQuotas: [],
   };
@@ -73,19 +73,19 @@ export function createDefaultBusinessRuleConfig(): BusinessRuleConfig {
   const pkgF: PackageRuleDefinition = {
     packageCode: 'F',
     displayName: AUTHORITATIVE_CATEGORY_RULES.F.name,
-    priceBeforeGst: paiseToInr(splitF.basePricePaise), // ₹7,000
-    gstPercent: splitF.gstBps / 100, // 0% configurable pending owner approval
-    stockCostAllocation: paiseToInr(splitF.productAllocationPaise), // 0% = ₹0
+    priceBeforeGst: paiseToInr(splitF.basePricePaise), // ₹7,000 (ex-GST)
+    gstPercent: 0, // 0% GST → ₹7,000 total payable
+    stockCostAllocation: paiseToInr(splitF.basePricePaise), // ₹7,000 Purchase Limit
     commissionPoolAllocation: 0,
     companyProfitAllocation: 0,
-    unallocatedReserveAllocation: paiseToInr(splitF.remainingBeforeWholeTeamBonusPaise), // ₹7,000 held until upgrade
+    unallocatedReserveAllocation: paiseToInr(splitF.remainingBeforeWholeTeamBonusPaise),
     directUplineAmount: 0,
     binaryBvCredit: 0, // Legacy Binary disabled
     commissionEligible: false,
     rapidMoneyEligible: false,
     allowUpgradeToC: true,
     upgradeToCRequiresDelta: true,
-    entitlementMaxOrderValueNpr: 35000,
+    entitlementMaxOrderValueNpr: 7000, // Fixed ex-GST Purchase Limit
     entitlementPriceLockEnabled: true,
     entitlementProductQuotas: [],
   };

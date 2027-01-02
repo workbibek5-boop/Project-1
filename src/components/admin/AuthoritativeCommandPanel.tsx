@@ -26,6 +26,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { securityApi } from '../../services/securityApi';
+import { HoldToConfirmButton, SkeletonBlock } from '../common/ElevaInteractions';
 
 const fmtInr = (paise: number | null | undefined) => {
   if (paise === null || paise === undefined) return 'Unverified';
@@ -184,8 +185,8 @@ export const AuthoritativeCommandPanel: React.FC = () => {
     }
   };
 
-  const handleCreditToken = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreditToken = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setFeedback(null);
     const amountPaise = Math.round(Number(tokAmountInr) * 100);
     if (!tokAccountId.trim() || !Number.isFinite(amountPaise) || amountPaise === 0 || !tokSourceRef.trim() || tokReason.trim().length < 3) {
@@ -220,8 +221,8 @@ export const AuthoritativeCommandPanel: React.FC = () => {
     }
   };
 
-  const handleReverse = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleReverse = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setFeedback(null);
     if (!revOrigId.trim() || revReason.trim().length < 5) {
       setFeedback({ type: 'error', text: 'Provide original ledger row ID and reason (min 5 chars).' });
@@ -351,19 +352,18 @@ export const AuthoritativeCommandPanel: React.FC = () => {
             placeholder="Mandatory Super Admin audit reason (min 5 chars)"
             className="flex-1 min-w-[220px] border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
           />
-          <button
-            type="button"
+          <HoldToConfirmButton
+            label="Enable L6 (6%)"
+            holdHint="Enabling L6"
+            tone="amber"
             disabled={busyKey === 'l6'}
-            onClick={() => handleToggleL6(true)}
-            className="bg-amber-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
-          >
-            Enable L6 (6%)
-          </button>
+            onConfirm={() => handleToggleL6(true)}
+          />
           <button
             type="button"
             disabled={busyKey === 'l6'}
             onClick={() => handleToggleL6(false)}
-            className="bg-[#143f2c] text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] bg-[#143f2c] text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer disabled:opacity-50"
           >
             Disable L6 (Default)
           </button>
@@ -371,6 +371,16 @@ export const AuthoritativeCommandPanel: React.FC = () => {
       </div>
 
       {/* 2. Consolidated Company Reconciliation + Package C ₹390 GPG Surplus Check */}
+      {loading && !recon && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3" aria-busy="true" aria-label="Loading reconciliation">
+          <SkeletonBlock className="h-5 w-64" />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <SkeletonBlock key={i} className="h-14 w-full rounded-xl" />
+            ))}
+          </div>
+        </div>
+      )}
       {recon && (
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -518,10 +528,10 @@ export const AuthoritativeCommandPanel: React.FC = () => {
 
         <form onSubmit={handleCreditToken} className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
           <div className="font-bold text-slate-900">Credit Internal Income Token (1:1 INR Accounting Unit)</div>
-          <div className="grid grid-cols-2 gap-2">
-            <input type="text" value={tokAccountId} onChange={(e) => setTokAccountId(e.target.value)} placeholder="Account ID" className="border border-slate-300 rounded-lg px-2.5 py-1.5" />
-            <input type="number" step="0.01" value={tokAmountInr} onChange={(e) => setTokAmountInr(e.target.value)} placeholder="Amount (INR)" className="border border-slate-300 rounded-lg px-2.5 py-1.5" />
-            <select value={tokCategory} onChange={(e) => setTokCategory(e.target.value as any)} className="border border-slate-300 rounded-lg px-2.5 py-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input type="text" value={tokAccountId} onChange={(e) => setTokAccountId(e.target.value)} placeholder="Account ID" className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
+            <input type="number" step="0.01" value={tokAmountInr} onChange={(e) => setTokAmountInr(e.target.value)} placeholder="Amount (INR)" className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
+            <select value={tokCategory} onChange={(e) => setTokCategory(e.target.value as any)} className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2">
               <option value="direct">Direct</option>
               <option value="level">Level (L1–L6)</option>
               <option value="l5_team_business">L5 Team BV 1%</option>
@@ -529,12 +539,19 @@ export const AuthoritativeCommandPanel: React.FC = () => {
               <option value="rank">Rank (Separate)</option>
               <option value="adjustment">Adjustment</option>
             </select>
-            <input type="text" value={tokSourceRef} onChange={(e) => setTokSourceRef(e.target.value)} placeholder="Source Ref / Ledger ID" className="border border-slate-300 rounded-lg px-2.5 py-1.5" />
+            <input type="text" value={tokSourceRef} onChange={(e) => setTokSourceRef(e.target.value)} placeholder="Source Ref / Ledger ID" className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
           </div>
-          <input type="text" value={tokReason} onChange={(e) => setTokReason(e.target.value)} placeholder="Approval reason" className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5" />
-          <button type="submit" disabled={busyKey === 'tok'} className="bg-[#143f2c] text-white px-3 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50">
-            Post Token Credit
-          </button>
+          <input type="text" value={tokReason} onChange={(e) => setTokReason(e.target.value)} placeholder="Approval reason" className="w-full min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
+          <p className="text-[11px] text-slate-500">
+            Requires hold-to-confirm plus server-side RBAC approval and audit logging.
+          </p>
+          <HoldToConfirmButton
+            label="Post Token Credit"
+            holdHint="Posting credit"
+            tone="forest"
+            disabled={busyKey === 'tok'}
+            onConfirm={() => handleCreditToken()}
+          />
         </form>
       </div>
 
@@ -545,18 +562,25 @@ export const AuthoritativeCommandPanel: React.FC = () => {
             <RotateCcw className="w-4 h-4 text-red-700" />
             Append-Only Ledger Reversal
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <select value={revLedger} onChange={(e) => setRevLedger(e.target.value as any)} className="border border-slate-300 rounded-lg px-2.5 py-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select value={revLedger} onChange={(e) => setRevLedger(e.target.value as any)} className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2">
               <option value="commission_ledger_entries">commission_ledger_entries</option>
               <option value="token_balance_ledger">token_balance_ledger</option>
               <option value="bv_ledger">bv_ledger</option>
             </select>
-            <input type="text" value={revOrigId} onChange={(e) => setRevOrigId(e.target.value)} placeholder="Original Row ID" className="border border-slate-300 rounded-lg px-2.5 py-1.5" />
+            <input type="text" value={revOrigId} onChange={(e) => setRevOrigId(e.target.value)} placeholder="Original Row ID" className="min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
           </div>
-          <input type="text" value={revReason} onChange={(e) => setRevReason(e.target.value)} placeholder="Mandatory reversal reason (min 5 chars)" className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5" />
-          <button type="submit" disabled={busyKey === 'rev'} className="bg-red-700 text-white px-3 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50">
-            Post Compensating Reversal
-          </button>
+          <input type="text" value={revReason} onChange={(e) => setRevReason(e.target.value)} placeholder="Mandatory reversal reason (min 5 chars)" className="w-full min-h-[44px] border border-slate-300 rounded-lg px-3 py-2" />
+          <p className="text-[11px] text-slate-500">
+            Creates an immutable compensating entry; original row is never deleted. Hold to confirm.
+          </p>
+          <HoldToConfirmButton
+            label="Post Compensating Reversal"
+            holdHint="Posting reversal"
+            tone="danger"
+            disabled={busyKey === 'rev'}
+            onConfirm={() => handleReverse()}
+          />
         </form>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">

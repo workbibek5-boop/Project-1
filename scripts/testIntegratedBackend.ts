@@ -111,6 +111,22 @@ class IntegratedMemoryStore implements AuthoritativeBackendStore {
   async setEmployeeAccountStatus() { return { ok: false, status: 501, error: 'unused' }; }
   async resetEmployeePassword() { return { ok: false, status: 501, error: 'unused' }; }
   async forceEmployeePasswordChange() { return { ok: false, status: 501, error: 'unused' }; }
+  async getAdminAccountSecurityOverview() { return null; }
+  async checkAdminUserNumberAvailability(candidateUserNumber: string) {
+    return { normalized: candidateUserNumber.trim().toUpperCase(), available: true, isCurrent: false };
+  }
+  async updateAdminUserNumberInPlace() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+  async issueAdminRecoveryChallenge() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+  async verifyAdminRecoveryChallenge() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
+  async completeOwnerAuthorizedAdminReset() {
+    return { ok: false, status: 501, code: 'NOT_IMPLEMENTED', error: 'unused' };
+  }
   async createSession(p: any): Promise<ServerSession> {
     const s: ServerSession = { id: generateId('ses'), ...p, revokedAt: null, lastSeenAt: new Date().toISOString(), createdAt: new Date().toISOString() };
     this.sessions.set(s.tokenHash, s);

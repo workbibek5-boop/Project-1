@@ -3,7 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ALL_FASHION_CATEGORIES } from '../data/fashionCategories';
+import {
+  ALL_FASHION_CATEGORIES,
+  OBSOLETE_CATEGORY_CODES,
+  OBSOLETE_SEED_PRODUCT_IDS,
+} from '../data/fashionCategories';
+import { INITIAL_CLOTHING_PRODUCTS } from '../data/clothingSeed';
 import { validatePurchaseLimits } from '../utils/purchaseLimitEngine';
 import {
   CategoryPricesMap,
@@ -231,8 +236,10 @@ export interface ClothingProduct {
   name: string;
   sku: string;
   barcode?: string;
-  department?: string; // 'Formal & Western Wear' | 'Women’s Ethnic Wear' | 'Dresses & Fashion' | 'Men’s Traditional Wear' | 'Textiles & Fabrics'
+  department?: string; // 'Men’s Collection' | 'Women’s Collection'
   category: string;
+  productType?: 'Formal' | 'Casual' | 'Ethnic';
+  description?: string;
   brand: string;
   supplier: string;
   manufacturer?: string; // Manufacturer, company, or production-house details
@@ -248,10 +255,11 @@ export interface ClothingProduct {
   fabric?: string; // Fabric / material e.g., 'Pure Mulberry Silk', 'Georgette', '100% Cotton'
   designStyleCode?: string; // Design or style code e.g. 'BDL-ZAR-01'
   collectionOccasion?: string; // Collection or occasion e.g. 'Bridal & Trousseau', 'Wedding 2026'
-  gstRate?: number; // Configurable GST rate percentage (e.g., 13)
+  gstRate?: number; // Configurable GST rate percentage (e.g., 12)
   imageUrl?: string;
   authorizedCategories?: CustomerCategory[]; // Categories authorized to view/order in storefront (C, B, F)
   isActive: boolean;
+  isFeatured?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -3442,9 +3450,9 @@ export class ClothingDatabase {
   async updateCbfAmounts(amounts: { C?: number | null; B?: number | null; F?: number | null }): Promise<AppSettings> {
     const current = await this.getSettings();
     const validated: { C?: number | null; B?: number | null; F?: number | null } = {
-      C: current.cbfAmounts?.C !== undefined ? current.cbfAmounts.C : 200000,
-      B: current.cbfAmounts?.B !== undefined ? current.cbfAmounts.B : 75000,
-      F: current.cbfAmounts?.F !== undefined ? current.cbfAmounts.F : 35000,
+      C: current.cbfAmounts?.C !== undefined ? current.cbfAmounts.C : 101000,
+      B: current.cbfAmounts?.B !== undefined ? current.cbfAmounts.B : 35000,
+      F: current.cbfAmounts?.F !== undefined ? current.cbfAmounts.F : 7000,
     };
 
     for (const cat of ['C', 'B', 'F'] as const) {
@@ -3473,9 +3481,9 @@ export class ClothingDatabase {
   async getCbfAmounts(): Promise<{ C: number | null; B: number | null; F: number | null }> {
     const settings = await this.getSettings();
     return {
-      C: settings.cbfAmounts?.C !== undefined ? settings.cbfAmounts.C : 200000,
-      B: settings.cbfAmounts?.B !== undefined ? settings.cbfAmounts.B : 75000,
-      F: settings.cbfAmounts?.F !== undefined ? settings.cbfAmounts.F : 35000,
+      C: settings.cbfAmounts?.C !== undefined ? settings.cbfAmounts.C : 101000,
+      B: settings.cbfAmounts?.B !== undefined ? settings.cbfAmounts.B : 35000,
+      F: settings.cbfAmounts?.F !== undefined ? settings.cbfAmounts.F : 7000,
     };
   }
 
@@ -5192,13 +5200,81 @@ export class ClothingDatabase {
   async seedAdditionalModulesIfEmpty(): Promise<void> {
     const db = await this.getDb();
 
-    // 1. Categories (Essential master definitions retained in both modes)
+    // 0. Safely retire/remove obsolete seeded products without touching historical sales/invoices.
+    try {
+      const [allProducts, allSales] = await Promise.all([
+        this.getAllProducts(),
+        this.getAllSales(),
+      ]);
+      const referencedProductIds = new Set<string>();
+      for (const sale of allSales) {
+        if (Array.isArray((sale as any).items)) {
+          for (const item of (sale as any).items) {
+            if (item?.productId) referencedProductIds.add(String(item.productId));
+          }
+        }
+      }
+      const obsoleteSet = new Set<string>(OBSOLETE_SEED_PRODUCT_IDS);
+      const approvedCategoryNames = new Set<string>(
+        ALL_FASHION_CATEGORIES.map((c) => c.category.toLowerCase())
+      );
+      const legacyCategoryNames = new Set<string>([
+        'men’s formal suits', "men's formal suits",
+        'men’s blazers', "men's blazers",
+        'men’s down jackets', "men's down jackets",
+        'men’s formal shirts', "men's formal shirts",
+        'men’s formal trousers', "men's formal trousers",
+        'men’s casual shirts', "men's casual shirts",
+        'men’s jeans', "men's jeans",
+        'men’s t-shirts', "men's t-shirts",
+        'women’s sarees', "women's sarees",
+        'women’s kurta sets', "women's kurta sets",
+        'women’s lehengas', "women's lehengas",
+        'women’s suits', "women's suits",
+        'women’s shirts', "women's shirts",
+        'women’s jeans', "women's jeans",
+        'women’s trousers', "women's trousers",
+      ]);
+      for (const prod of allProducts) {
+        const prodCatLower = String(prod.category || '').trim().toLowerCase();
+        const isObsolete =
+          obsoleteSet.has(prod.id) ||
+          (legacyCategoryNames.has(prodCatLower) && !approvedCategoryNames.has(prodCatLower));
+        if (!isObsolete) continue;
+        if (referencedProductIds.has(prod.id)) {
+          if (prod.isActive !== false) {
+            await this.saveProduct({ ...prod, isActive: false, updatedAt: new Date().toISOString() });
+          }
+        } else {
+          await this.deleteProduct(prod.id);
+        }
+      }
+    } catch {
+      // Never break app startup if historical inspection fails
+    }
+
+    // 1. Categories — remove obsolete seeded cat-fash-* entries and sync the 15 authoritative categories.
     const existingCats = await this.getAllCategories();
-    const existingCatNames = new Set(existingCats.map((c) => c.name.toLowerCase()));
+    const activeCodeSet = new Set(ALL_FASHION_CATEGORIES.map((c) => c.code.toLowerCase()));
+    const obsoleteCodeSet = new Set(OBSOLETE_CATEGORY_CODES.map((c) => c.toLowerCase()));
+    const remainingCats: WholesaleCategory[] = [];
+    for (const cat of existingCats) {
+      const code = (cat.code || '').toLowerCase();
+      if (cat.id.startsWith('cat-fash-') && obsoleteCodeSet.has(code) && !activeCodeSet.has(code)) {
+        await this.deleteCategory(cat.id);
+      } else {
+        remainingCats.push(cat);
+      }
+    }
+
+    const existingByKey = new Set(
+      remainingCats.map((c) => `${(c.department || '').toLowerCase()}::${c.name.toLowerCase()}`)
+    );
 
     for (let i = 0; i < ALL_FASHION_CATEGORIES.length; i++) {
       const item = ALL_FASHION_CATEGORIES[i];
-      if (!existingCatNames.has(item.category.toLowerCase())) {
+      const key = `${item.department.toLowerCase()}::${item.category.toLowerCase()}`;
+      if (!existingByKey.has(key)) {
         await this.saveCategory({
           id: `cat-fash-${i + 1}-${item.code.toLowerCase()}`,
           name: item.category,
@@ -5207,8 +5283,24 @@ export class ClothingDatabase {
           description: item.description,
           createdAt: new Date().toISOString(),
         });
-        existingCatNames.add(item.category.toLowerCase());
+        existingByKey.add(key);
       }
+    }
+
+    // 1b. Idempotently ensure the 15 approved ELEVA catalogue products exist (never overwrite Admin edits).
+    try {
+      const currentProds = await this.getAllProducts();
+      const existingProdIds = new Set(currentProds.map((p) => p.id));
+      const existingProdSkus = new Set(currentProds.map((p) => (p.sku || '').trim().toUpperCase()));
+      for (const seedProd of INITIAL_CLOTHING_PRODUCTS) {
+        if (!existingProdIds.has(seedProd.id) && !existingProdSkus.has(seedProd.sku.toUpperCase())) {
+          await this.saveProduct(seedProd);
+          existingProdIds.add(seedProd.id);
+          existingProdSkus.add(seedProd.sku.toUpperCase());
+        }
+      }
+    } catch {
+      // Never break startup if product seeding fails
     }
 
     // 2. Customers (Suppressed in Clean Test Mode)

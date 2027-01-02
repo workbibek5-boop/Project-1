@@ -245,10 +245,13 @@ export interface Product {
   name: string;
   description: string;
   category: GarmentCategory | string;
+  department?: string;
+  productType?: 'Formal' | 'Casual' | 'Ethnic';
   images: string[];
   wholesalePriceNpr: number;
   categoryPrices?: { cat1?: number; cat2?: number; cat3?: number };
   costPriceNpr?: number; // Restricted to authorized staff (owner, accounts)
+  gstRate?: number;
   availableStock: number;
   minOrderQuantity: number; // e.g., pack of 10 or 12
   maxOrderQuantity?: number;
@@ -258,6 +261,7 @@ export interface Product {
   colorVariants: string[];
   variants?: ProductVariant[];
   isActive: boolean;
+  isFeatured?: boolean;
   createdAt: string;
   updatedAt: string;
 }

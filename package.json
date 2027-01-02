@@ -14,6 +14,7 @@
     "db:migrate": "drizzle-kit migrate --config=src/db/drizzle.config.ts",
     "db:bootstrap-admin": "tsx scripts/bootstrapAdmin.ts",
     "db:reset-admin": "tsx scripts/resetAdminCredential.ts",
+    "db:issue-admin-recovery": "tsx scripts/issueAdminRecoveryChallenge.ts",
     "db:check": "tsx scripts/testPostgresFoundation.ts",
     "db:check:phase2": "tsx scripts/testPhase2Importer.ts",
     "db:check:clean": "tsx scripts/testCleanTestMode.ts"

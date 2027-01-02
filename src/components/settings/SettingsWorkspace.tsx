@@ -60,6 +60,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { CbfOrderManager } from '../admin/CbfOrderManager';
+import { AdminAccountSecurityPanel } from '../admin/AdminAccountSecurityPanel';
 
 export type SettingsSubTab =
   | 'business_profile'
@@ -186,9 +187,9 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
   // Pricing & Wholesale Rules (Includes PART 6 Tier-Based Pricing Visibility Toggle)
   const [pricingRulesForm, setPricingRulesForm] = useState({
     hideTierPricing: settings.hideTierPricing === true,
-    limitC: settings.cbfAmounts?.C ? String(settings.cbfAmounts.C) : '200000',
-    limitB: settings.cbfAmounts?.B ? String(settings.cbfAmounts.B) : '75000',
-    limitF: settings.cbfAmounts?.F ? String(settings.cbfAmounts.F) : '35000',
+    limitC: settings.cbfAmounts?.C ? String(settings.cbfAmounts.C) : '101000',
+    limitB: settings.cbfAmounts?.B ? String(settings.cbfAmounts.B) : '35000',
+    limitF: settings.cbfAmounts?.F ? String(settings.cbfAmounts.F) : '7000',
   });
 
   // Orders and Billing
@@ -346,9 +347,9 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
 
   const handleSavePricingRules = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cVal = pricingRulesForm.limitC ? Number(pricingRulesForm.limitC) : 200000;
-    const bVal = pricingRulesForm.limitB ? Number(pricingRulesForm.limitB) : 75000;
-    const fVal = pricingRulesForm.limitF ? Number(pricingRulesForm.limitF) : 35000;
+    const cVal = pricingRulesForm.limitC ? Number(pricingRulesForm.limitC) : 101000;
+    const bVal = pricingRulesForm.limitB ? Number(pricingRulesForm.limitB) : 35000;
+    const fVal = pricingRulesForm.limitF ? Number(pricingRulesForm.limitF) : 7000;
 
     await updateSettings({
       hideTierPricing: pricingRulesForm.hideTierPricing,
@@ -1492,7 +1493,9 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
       {/* 11. SECURITY AND ACCESS CONTROL */}
       {/* ========================================================================= */}
       {activeSection === 'security_access' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-5">
+        <div className="space-y-6">
+          <AdminAccountSecurityPanel />
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-5">
           <div className="border-b border-slate-100 pb-3">
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Lock className="w-4 h-4 text-rose-600" />
@@ -1596,6 +1599,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                 )}
               </div>
             </form>
+          </div>
           </div>
         </div>
       )}

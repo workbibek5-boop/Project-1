@@ -83,11 +83,15 @@ import {
   ShieldCheck,
   ShieldAlert,
   LogOut,
+  LayoutDashboard,
+  Layers,
+  Package,
+  Truck,
 } from 'lucide-react';
 
 const PortalLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading module...' }) => (
-  <div className="bg-white border border-[#d8d1c2] rounded-2xl p-8 text-center shadow-2xs">
-    <div className="w-8 h-8 border-2 border-[#143f2c]/20 border-t-[#143f2c] rounded-full animate-spin mx-auto mb-3" />
+  <div className="eleva-card p-8 text-center">
+    <div className="w-7 h-7 border-2 border-[#143f2c]/20 border-t-[#143f2c] rounded-full animate-spin mx-auto mb-3" />
     <p className="text-xs font-semibold text-[#143f2c]">{label}</p>
   </div>
 );
@@ -436,7 +440,7 @@ const ClothingWholesaleApp: React.FC = () => {
     !showCustomerLogin;
 
   return (
-    <div className="min-h-screen bg-[#efebe0] text-[#26364A] flex font-sans antialiased">
+    <div className="min-h-screen bg-[#efebe0] text-[#1f2d27] flex font-sans antialiased">
       {/* Left Compact ERP Sidebar (hidden on full-bleed Public Company Website) */}
       {!isPublicWebsiteLanding && (
         <AppSidebar
@@ -473,15 +477,15 @@ const ClothingWholesaleApp: React.FC = () => {
         {/* Offline Status Banner */}
         <OfflineStatusBanner />
 
-        {/* Top Header Bar: Clean, minimal, zero emojis (hidden on full-bleed Public Company Website) */}
+        {/* Top Header Bar: Compact, single-elevation, zero clutter (hidden on full-bleed Public Company Website) */}
         {!isPublicWebsiteLanding && (
-        <header className="sticky top-0 z-30 bg-white border-b border-[#d8d1c2] shadow-2xs">
-          <div className="px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-white border-b border-[#d8d1c2]">
+          <div className="px-4 sm:px-6 lg:px-8 h-13 flex items-center justify-between gap-4">
             {/* Left: Mobile Toggle & Portal Title */}
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => setIsMobileNavOpen(true)}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 text-[#143f2c] hover:bg-[#efebe0] rounded-xl md:hidden cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 text-[#143f2c] hover:bg-[#efebe0] rounded-lg md:hidden cursor-pointer"
                 aria-label="Open navigation drawer"
               >
                 <Menu className="w-5 h-5" />
@@ -496,7 +500,7 @@ const ClothingWholesaleApp: React.FC = () => {
                     <HeaderIcon className="w-4 h-4 text-[#143f2c] sm:hidden" />
                     <span>{currentTabMeta.title}</span>
                   </h2>
-                  <p className="text-[11px] text-slate-500 truncate hidden md:block">
+                  <p className="text-[11px] text-[#5b6962] truncate hidden md:block">
                     {currentTabMeta.subtitle}
                   </p>
                 </div>
@@ -580,7 +584,7 @@ const ClothingWholesaleApp: React.FC = () => {
         )}
 
         {/* Main Workspace: 3 Portals strictly in navigation order */}
-        <main className={isPublicWebsiteLanding ? 'flex-1' : 'flex-1 px-4 sm:px-6 lg:px-8 py-5'}>
+        <main className={isPublicWebsiteLanding ? 'flex-1' : 'flex-1 px-3 sm:px-6 lg:px-8 py-4 sm:py-5 pb-20 md:pb-6'}>
           {/* PORTAL 1: STORE PORTAL */}
           {activeTab === 'store_portal' && (
             isSampleDemoOpen ? (
@@ -679,15 +683,15 @@ const ClothingWholesaleApp: React.FC = () => {
                 )}
 
                 {/* Storefront Navigation Bar & User Status */}
-                <div className="bg-white border border-[#d8d1c2] p-3.5 sm:p-4 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs shadow-2xs">
+                <div className="eleva-card p-3.5 sm:p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-[#143f2c] font-bold tracking-wide text-xs">Store Portal</span>
-                      <span className="text-slate-300">·</span>
-                      <span className="text-slate-500">Piece-based wholesale ordering</span>
+                      <span className="text-[#d8d1c2]">·</span>
+                      <span className="text-[#5b6962]">Piece-based wholesale ordering</span>
                     </div>
                     {currentSerialUser ? (
-                      <div className="mt-1.5 flex items-center gap-2 text-[#26364A] text-[11px] flex-wrap">
+                      <div className="mt-1.5 flex items-center gap-2 text-[#1f2d27] text-[11px] flex-wrap">
                         <span>Account:</span>
                         <strong className="text-[#143f2c] font-mono bg-[#efebe0] px-2 py-0.5 rounded border border-[#c6a87b]/20 font-semibold">
                           {currentSerialUser.userNumber} {currentSerialUser.customerName && `(${currentSerialUser.customerName})`}
@@ -778,7 +782,7 @@ const ClothingWholesaleApp: React.FC = () => {
                 </div>
 
                 {/* Sub-view Navigation Tabs: Clean scrollable tabs */}
-                <div className="flex gap-1.5 border-b border-[#d8d1c2] pb-2.5 text-xs font-semibold overflow-x-auto">
+                <div className="flex gap-1.5 border-b border-[#d8d1c2] pb-2.5 text-xs font-semibold overflow-x-auto eleva-no-scrollbar">
                   {[
                     { id: 'catalogue', label: 'Catalogue' },
                     { id: 'home', label: 'Overview' },
@@ -790,10 +794,10 @@ const ClothingWholesaleApp: React.FC = () => {
                     <button
                       key={item.id}
                       onClick={() => setPublicView(item.id)}
-                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[40px] px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                         publicView === item.id
-                          ? 'bg-[#143f2c] text-white shadow-2xs'
-                          : 'text-[#26364A] hover:text-[#143f2c] hover:bg-[#efebe0]'
+                          ? 'bg-[#143f2c] text-[#efebe0]'
+                          : 'text-[#1f2d27] hover:text-[#143f2c] hover:bg-[#efebe0]'
                       }`}
                     >
                       {item.label}
@@ -905,7 +909,7 @@ const ClothingWholesaleApp: React.FC = () => {
                 <div className="flex justify-center gap-2">
                   <button
                     onClick={() => setActiveTab('store_portal')}
-                    className="min-h-[44px] px-4 py-2 border border-[#d8d1c2] text-[#26364A] text-xs font-semibold rounded-xl hover:bg-[#efebe0] cursor-pointer"
+                    className="eleva-btn-secondary min-h-[44px]"
                   >
                     Return to Store Portal
                   </button>
@@ -914,7 +918,7 @@ const ClothingWholesaleApp: React.FC = () => {
                       setAuthModalMode('admin');
                       setIsAuthOpen(true);
                     }}
-                    className="min-h-[44px] px-4 py-2 bg-[#143f2c] text-white text-xs font-semibold rounded-xl hover:bg-[#143f2c]/90 cursor-pointer"
+                    className="eleva-btn-primary min-h-[44px]"
                   >
                     Admin Login
                   </button>
@@ -924,6 +928,93 @@ const ClothingWholesaleApp: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Fixed Mobile Bottom Navigation (compact 52px + safe area, strictly <15% viewport height) */}
+      {!isPublicWebsiteLanding && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white border-t border-[#d8d1c2] eleva-safe-bottom print:hidden"
+        >
+          {activeTab === 'admin_portal' && isAdminAuthenticated ? (
+            <div className="grid grid-cols-4 h-[52px]">
+              {(
+                [
+                  { label: 'Dashboard', group: 'dashboard', sub: '', icon: LayoutDashboard },
+                  { label: 'Packages', group: 'packages_limits', sub: '', icon: Layers },
+                  { label: 'Products', group: 'products_inventory', sub: 'catalog', icon: Package },
+                  { label: 'Menu', group: '__menu__', sub: '', icon: Menu },
+                ] as Array<{
+                  label: string;
+                  group: AdminMainGroup | '__menu__';
+                  sub: string;
+                  icon: React.ComponentType<{ className?: string }>;
+                }>
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = item.group !== '__menu__' && adminSectionToOpen === item.group;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      if (item.group === '__menu__') {
+                        setIsMobileNavOpen(true);
+                      } else {
+                        handleSelectTab('admin_portal', item.group, item.sub);
+                      }
+                    }}
+                    className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                      active ? 'text-[#143f2c]' : 'text-[#5b6962]'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 ${active ? 'text-[#c6a87b]' : 'text-[#5b6962]'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-4 h-[52px]">
+              <button
+                type="button"
+                onClick={() => setPublicView('catalogue')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                  publicView === 'catalogue' ? 'text-[#143f2c]' : 'text-[#5b6962]'
+                }`}
+              >
+                <ShoppingBag className={`w-4 h-4 ${publicView === 'catalogue' ? 'text-[#c6a87b]' : ''}`} />
+                <span>Catalogue</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPublicView('tracking')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                  publicView === 'tracking' ? 'text-[#143f2c]' : 'text-[#5b6962]'
+                }`}
+              >
+                <Truck className={`w-4 h-4 ${publicView === 'tracking' ? 'text-[#c6a87b]' : ''}`} />
+                <span>Orders</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => (currentSerialUser ? setIsCartOpen(true) : setIsGuestBrowsing(false))}
+                className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[#5b6962] cursor-pointer"
+              >
+                <User className="w-4 h-4" />
+                <span>{currentSerialUser ? 'Cart' : 'Sign In'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMobileNavOpen(true)}
+                className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[#5b6962] cursor-pointer"
+              >
+                <Menu className="w-4 h-4" />
+                <span>Menu</span>
+              </button>
+            </div>
+          )}
+        </nav>
+      )}
 
       {/* Cart Modal */}
       {isCartOpen && (

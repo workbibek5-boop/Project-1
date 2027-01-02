@@ -31,8 +31,10 @@ import {
   AlertCircle,
   LayoutGrid,
   List,
+  Eye,
 } from 'lucide-react';
 import {
+  ALL_FASHION_CATEGORIES,
   FASHION_DEPARTMENTS,
   FASHION_HIERARCHY,
   COMMON_FABRICS,
@@ -44,6 +46,8 @@ import { formatNpr } from '../../i18n';
 export const ProductCatalogManager: React.FC = () => {
   const {
     products,
+    sales,
+    centralOrders,
     stockMovements,
     settings,
     saveProduct,
@@ -72,8 +76,24 @@ export const ProductCatalogManager: React.FC = () => {
   const [productModalError, setProductModalError] = useState<string | null>(null);
   const [pendingDeleteProduct, setPendingDeleteProduct] = useState<ClothingProduct | null>(null);
 
-  // Product History Viewer Modal
+  // Product History Viewer & Preview Modals
   const [historyProduct, setHistoryProduct] = useState<ClothingProduct | null>(null);
+  const [previewProduct, setPreviewProduct] = useState<ClothingProduct | null>(null);
+
+  const referencedProductIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of sales || []) {
+      for (const it of (s as any).items || []) {
+        if (it?.productId) ids.add(String(it.productId));
+      }
+    }
+    for (const o of centralOrders || []) {
+      for (const it of (o as any).items || []) {
+        if (it?.productId) ids.add(String(it.productId));
+      }
+    }
+    return ids;
+  }, [sales, centralOrders]);
 
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -131,32 +151,36 @@ export const ProductCatalogManager: React.FC = () => {
   }, [filteredProducts, currentPage, itemsPerPage]);
 
   const handleOpenCreate = () => {
+    const defaultDept: FashionDepartment =
+      selectedDepartment === 'Women’s Collection' ? 'Women’s Collection' : 'Men’s Collection';
+    const defaultCat = FASHION_HIERARCHY[defaultDept][0] || 'Three-Piece Formal Suit';
     const newProd: ClothingProduct = {
       id: `prod-${Date.now()}`,
       name: '',
       sku: '',
       barcode: '',
-      department: selectedDepartment !== 'All' ? selectedDepartment : 'Women’s Ethnic Wear',
-      category: 'Bridal Lehenga',
+      department: defaultDept,
+      category: defaultCat,
+      productType: 'Formal',
+      description: '',
       brand: settings.businessName,
-      supplier: 'Primary Textile Mill',
+      supplier: '',
       manufacturer: '',
       designStyleCode: '',
-      collectionOccasion: 'Bridal & Trousseau',
+      collectionOccasion: '',
       unit: 'pcs',
-      purchaseCost: 2500,
-      sellingPrice: 4200,
-      categoryPrices: { cat1: 4200, cat2: 4200, cat3: 4200 },
+      purchaseCost: 0,
+      sellingPrice: 0,
+      categoryPrices: { cat1: 0, cat2: 0, cat3: 0 },
       maxOrderQuantity: undefined,
       purchaseLimitCap: undefined,
-      gstRate: settings.defaultVatPercent || 12,
-      fabric: 'Pure Mulberry Silk',
-      variants: [
-        { id: `v-${Date.now()}-1`, size: 'M', color: 'Crimson Red', sku: '', stock: 10, lowStockAlert: 2 },
-        { id: `v-${Date.now()}-2`, size: 'L', color: 'Crimson Red', sku: '', stock: 10, lowStockAlert: 2 },
-      ],
-      totalStock: 20,
+      gstRate: undefined,
+      fabric: '',
+      variants: [],
+      totalStock: 0,
+      authorizedCategories: ['C', 'B', 'F'],
       isActive: true,
+      isFeatured: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -174,11 +198,6 @@ export const ProductCatalogManager: React.FC = () => {
       return;
     }
 
-    if (editingProduct.variants.length === 0) {
-      setProductModalError('At least one size/colour variant is required.');
-      return;
-    }
-
     // Auto-generate variant SKUs if left empty
     const normalizedVariants = editingProduct.variants.map((v) => ({
       ...v,
@@ -187,8 +206,12 @@ export const ProductCatalogManager: React.FC = () => {
       lowStockAlert: Number(v.lowStockAlert) || settings.defaultLowStockThreshold,
     }));
 
+    const masterRate = Math.max(0, Math.round((Number(editingProduct.sellingPrice) || 0) * 100) / 100);
     const res = await saveProduct({
       ...editingProduct,
+      sellingPrice: masterRate,
+      // Mirror unified master rate into legacy categoryPrices map for full compatibility
+      categoryPrices: { cat1: masterRate, cat2: masterRate, cat3: masterRate },
       variants: normalizedVariants,
     });
 
@@ -211,10 +234,10 @@ export const ProductCatalogManager: React.FC = () => {
             <span>Variant Tracking</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#143f2c] mt-1">
-            Products & Three-Category Pricing
+            Products &amp; Master Pricing
           </h1>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Manage SKU stock, variant quantities, and three independent confidential rates (Category 1, Category 2, Category 3).
+          <p className="text-xs text-[#5b6962] mt-0.5">
+            Manage approved garments, SKU stock, images, and one unified Master Selling Rate across all packages (F, B, C).
           </p>
         </div>
 
@@ -351,14 +374,13 @@ export const ProductCatalogManager: React.FC = () => {
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left border-collapse">
             <thead>
-              <tr className="bg-[#efebe0]/70 border-b border-slate-200 text-[#143f2c] font-semibold uppercase">
+              <tr className="bg-[#f7f4ec] border-b border-[#d8d1c2] text-[#143f2c] font-semibold uppercase text-[11px]">
                 <th className="py-3 px-3 w-14">Photo</th>
                 <th className="py-3 px-4">Product</th>
-                <th className="py-3 px-3">SKU</th>
+                <th className="py-3 px-3">SKU &amp; Type</th>
                 <th className="py-3 px-3">Variants</th>
-                <th className="py-3 px-3 text-right">Cat 1</th>
-                <th className="py-3 px-3 text-right">Cat 2</th>
-                <th className="py-3 px-3 text-right">Cat 3</th>
+                <th className="py-3 px-3 text-right">Master Rate</th>
+                <th className="py-3 px-3 text-right">GST</th>
                 <th className="py-3 px-3 text-right">Stock</th>
                 <th className="py-3 px-3 text-center">Status</th>
                 <th className="py-3 px-3 text-right">Edit</th>
@@ -367,7 +389,7 @@ export const ProductCatalogManager: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     No clothing products found matching your filter criteria.
                   </td>
                 </tr>
@@ -427,16 +449,16 @@ export const ProductCatalogManager: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold text-[#143f2c] tabular-nums whitespace-nowrap">
-                        <div>₹{Number(p.categoryPrices?.cat1 || p.sellingPrice).toLocaleString('en-IN')}</div>
-                        {!p.categoryPrices?.cat1 && <span className="text-[9px] text-slate-400 font-sans font-normal">Base</span>}
+                        {p.sellingPrice > 0 ? (
+                          <span>₹{Number(p.sellingPrice).toLocaleString('en-IN')}</span>
+                        ) : (
+                          <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-sans font-semibold">
+                            Unset
+                          </span>
+                        )}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono font-bold text-[#143f2c] tabular-nums whitespace-nowrap">
-                        <div>₹{Number(p.categoryPrices?.cat2 || p.sellingPrice).toLocaleString('en-IN')}</div>
-                        {!p.categoryPrices?.cat2 && <span className="text-[9px] text-slate-400 font-sans font-normal">Base</span>}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono font-bold text-[#143f2c] tabular-nums whitespace-nowrap">
-                        <div>₹{Number(p.categoryPrices?.cat3 || p.sellingPrice).toLocaleString('en-IN')}</div>
-                        {!p.categoryPrices?.cat3 && <span className="text-[9px] text-slate-400 font-sans font-normal">Base</span>}
+                      <td className="py-3 px-3 text-right font-mono text-[#5b6962] tabular-nums whitespace-nowrap">
+                        {p.gstRate !== undefined ? `${p.gstRate}%` : '—'}
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap">
                         <span className={isOutOfStock ? 'text-rose-600' : hasLowStock ? 'text-amber-700' : 'text-emerald-700'}>
@@ -703,10 +725,10 @@ export const ProductCatalogManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* Department & Fashion Category Hierarchy */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Collection, Category & Classification Type */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Department</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Collection (Men / Women)</label>
                   <select
                     value={editingProduct.department || 'Men’s Collection'}
                     onChange={(e) => {
@@ -729,7 +751,7 @@ export const ProductCatalogManager: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Category / Subcategory</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Approved Category</label>
                   <select
                     value={editingProduct.category}
                     onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
@@ -741,6 +763,56 @@ export const ProductCatalogManager: React.FC = () => {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Product Type</label>
+                  <select
+                    value={editingProduct.productType || 'Formal'}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        productType: e.target.value as 'Formal' | 'Casual' | 'Ethnic',
+                      })
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer"
+                  >
+                    <option value="Formal">Formal</option>
+                    <option value="Casual">Casual</option>
+                    <option value="Ethnic">Ethnic</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Description + Active / Featured toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">Product Description</label>
+                  <textarea
+                    rows={2}
+                    value={editingProduct.description || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })}
+                    placeholder="Concise description displayed on the catalogue and product details..."
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="space-y-2 pt-5">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingProduct.isActive !== false}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, isActive: e.target.checked })}
+                    />
+                    <span>Active in Catalogue</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingProduct.isFeatured)}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, isFeatured: e.target.checked })}
+                    />
+                    <span>Featured on Homepage</span>
+                  </label>
                 </div>
               </div>
 
@@ -877,89 +949,20 @@ export const ProductCatalogManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* THREE INDEPENDENT CATEGORY RATES & LIMITS */}
-              <div className="p-4 bg-[#efebe0]/70 border border-[#c6a87b]/40 rounded-xl space-y-3">
+              {/* UNIFIED MASTER RATE & ORDER CAPS */}
+              <div className="p-4 bg-[#f7f4ec] border border-[#d8d1c2] rounded-xl space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h4 className="text-xs font-bold text-[#143f2c]">
-                      Three Independent Category Rates (Confidential per Customer Tier)
+                      Unified Master Rate (Same Across F, B &amp; C Packages)
                     </h4>
-                    <p className="text-[11px] text-[#143f2c]/70">
-                      Each customer ONLY sees their own Admin-assigned category rate inside the Store Portal.
+                    <p className="text-[11px] text-[#5b6962]">
+                      Packages control Purchase Limit &amp; eligibility only. Every product uses the Master Selling Rate above.
                     </p>
                   </div>
-                  <label className="flex items-center gap-2 text-xs font-semibold text-[#143f2c] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editingProduct.isActive !== false}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, isActive: e.target.checked })}
-                      className="rounded border-slate-300"
-                    />
-                    <span>Active in Catalogue</span>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-semibold text-[#143f2c] mb-1">Category 1 Rate (INR)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={editingProduct.categoryPrices?.cat1 ?? ''}
-                      onChange={(e) =>
-                        setEditingProduct({
-                          ...editingProduct,
-                          categoryPrices: {
-                            ...(editingProduct.categoryPrices || {}),
-                            cat1: e.target.value === '' ? undefined : parseFloat(e.target.value) || 0,
-                          },
-                        })
-                      }
-                      placeholder={`Fallback: ${editingProduct.sellingPrice}`}
-                      className="w-full bg-white border border-[#c6a87b]/50 rounded-lg px-3 py-2 text-xs font-mono font-bold text-[#143f2c]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#143f2c] mb-1">Category 2 Rate (INR)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={editingProduct.categoryPrices?.cat2 ?? ''}
-                      onChange={(e) =>
-                        setEditingProduct({
-                          ...editingProduct,
-                          categoryPrices: {
-                            ...(editingProduct.categoryPrices || {}),
-                            cat2: e.target.value === '' ? undefined : parseFloat(e.target.value) || 0,
-                          },
-                        })
-                      }
-                      placeholder={`Fallback: ${editingProduct.sellingPrice}`}
-                      className="w-full bg-white border border-[#c6a87b]/50 rounded-lg px-3 py-2 text-xs font-mono font-bold text-[#143f2c]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#143f2c] mb-1">Category 3 Rate (INR)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={editingProduct.categoryPrices?.cat3 ?? ''}
-                      onChange={(e) =>
-                        setEditingProduct({
-                          ...editingProduct,
-                          categoryPrices: {
-                            ...(editingProduct.categoryPrices || {}),
-                            cat3: e.target.value === '' ? undefined : parseFloat(e.target.value) || 0,
-                          },
-                        })
-                      }
-                      placeholder={`Fallback: ${editingProduct.sellingPrice}`}
-                      className="w-full bg-white border border-[#c6a87b]/50 rounded-lg px-3 py-2 text-xs font-mono font-bold text-[#143f2c]"
-                    />
-                  </div>
+                  <span className="px-2 py-0.5 rounded bg-white border border-[#d8d1c2] font-mono text-[11px] font-bold text-[#143f2c] tabular-nums">
+                    Active Rate: ₹{Number(editingProduct.sellingPrice || 0).toLocaleString('en-IN')}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -1060,7 +1063,7 @@ export const ProductCatalogManager: React.FC = () => {
                       type="url"
                       value={editingProduct.imageUrl || ''}
                       onChange={(e) => setEditingProduct({ ...editingProduct, imageUrl: e.target.value })}
-                      placeholder="/images/catalogue/mens_formal_suit.jpg or paste image URL"
+                      placeholder="/images/catalogue/mens_three_piece_suit.jpg or paste image URL"
                       className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-800"
                     />
 
@@ -1070,23 +1073,14 @@ export const ProductCatalogManager: React.FC = () => {
                         Quick Garment Presets:
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {[
-                          { label: 'ELEVA Hero Suit (M1)', url: '/images/catalogue/eleva_model_hero.jpg' },
-                          { label: 'ELEVA Men Formal Shirt/Trouser (M1)', url: '/images/catalogue/eleva_model_mens_formal.jpg' },
-                          { label: 'ELEVA Festive Lehenga & Saree (W1/W2)', url: '/images/catalogue/eleva_model_womens_festive.jpg' },
-                          { label: 'ELEVA Smart Kurta & Shirt (W1/W2)', url: '/images/catalogue/eleva_model_womens_smart.jpg' },
-                          { label: 'ELEVA Couple Collection (M1/W2)', url: '/images/catalogue/eleva_model_couple.jpg' },
-                          { label: 'ELEVA Group Campaign (All 4)', url: '/images/catalogue/eleva_model_group.jpg' },
-                          { label: 'Legacy Down Jacket', url: '/images/catalogue/mens_down_jacket.jpg' },
-                          { label: 'Legacy Festive Suit', url: '/images/catalogue/eleva_ethnic.jpg' },
-                        ].map((preset) => (
+                        {ALL_FASHION_CATEGORIES.map((cat) => (
                           <button
-                            key={preset.label}
+                            key={cat.code}
                             type="button"
-                            onClick={() => setEditingProduct({ ...editingProduct, imageUrl: preset.url })}
+                            onClick={() => setEditingProduct({ ...editingProduct, imageUrl: cat.imageUrl })}
                             className="px-2 py-0.5 text-[10px] font-medium bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-md cursor-pointer transition-colors"
                           >
-                            + {preset.label}
+                            + {cat.department.startsWith('Women') ? 'W' : 'M'}: {cat.category}
                           </button>
                         ))}
                       </div>
@@ -1255,20 +1249,30 @@ export const ProductCatalogManager: React.FC = () => {
               </div>
 
               {/* Actions */}
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <div className="flex flex-wrap justify-between items-center gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setEditingProduct(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-medium"
+                  onClick={() => setPreviewProduct(editingProduct)}
+                  className="px-3.5 py-2 border border-[#c6a87b] bg-[#efebe0] text-[#143f2c] rounded-lg font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
-                  Cancel
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Preview Before Publishing</span>
                 </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-slate-900 text-white rounded-lg font-bold hover:bg-slate-800"
-                >
-                  Save Garment Product
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(null)}
+                    className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-medium"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 bg-[#143f2c] text-[#efebe0] rounded-lg font-bold hover:bg-[#143f2c]/90"
+                  >
+                    Save Garment Product
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1349,40 +1353,113 @@ export const ProductCatalogManager: React.FC = () => {
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {pendingDeleteProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4 text-xs border border-slate-200">
-            <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-              <span>Delete Garment &ldquo;{pendingDeleteProduct.name}&rdquo;?</span>
+      {/* Preview Product Modal */}
+      {previewProduct && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+          <div className="bg-[#efebe0] border border-[#c6a87b] rounded-2xl max-w-md w-full overflow-hidden shadow-2xl">
+            <div className="aspect-[3/4] bg-white overflow-hidden relative">
+              {previewProduct.imageUrl ? (
+                <img
+                  src={previewProduct.imageUrl}
+                  alt={previewProduct.name || 'Product preview'}
+                  className="w-full h-full object-cover object-top"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-slate-400 text-xs">
+                  No product image selected
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewProduct(null)}
+                className="absolute top-3 right-3 p-1.5 rounded-full bg-white/95 text-[#143f2c] shadow cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <p className="text-slate-600">
-              This removes SKU <strong>{pendingDeleteProduct.sku}</strong> from the active product catalog. Historical invoice items remain intact.
-            </p>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPendingDeleteProduct(null)}
-                className="px-3.5 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const id = pendingDeleteProduct.id;
-                  setPendingDeleteProduct(null);
-                  await deleteProduct(id);
-                }}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
-              >
-                Delete Product
-              </button>
+            <div className="p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#143f2c]/70">
+                <span>{previewProduct.department} · {previewProduct.productType || 'Formal'}</span>
+                <span className="font-mono">{previewProduct.sku || 'UNSET-SKU'}</span>
+              </div>
+              <h4 className="text-base font-bold text-[#143f2c]">{previewProduct.name || 'Untitled Garment'}</h4>
+              <p className="text-slate-600">{previewProduct.description || 'No description entered yet.'}</p>
+              <div className="flex items-center justify-between pt-2 border-t border-[#d8d1c2]">
+                <span className="font-mono font-bold text-[#143f2c]">
+                  {previewProduct.sellingPrice > 0 ? `₹${previewProduct.sellingPrice.toLocaleString('en-IN')}` : 'Price pending'}
+                </span>
+                <span className="text-[11px] text-slate-600">
+                  GST: {previewProduct.gstRate !== undefined ? `${previewProduct.gstRate}%` : 'Unset'} · Stock: {previewProduct.totalStock} pcs
+                </span>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Delete Confirmation Modal (blocks deletion if referenced by historical orders/invoices) */}
+      {pendingDeleteProduct && (() => {
+        const isReferenced = referencedProductIds.has(pendingDeleteProduct.id);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4 text-xs border border-slate-200">
+              <div className="flex items-center gap-2 text-rose-700 font-bold text-sm">
+                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+                <span>
+                  {isReferenced
+                    ? 'Cannot Delete Referenced Product'
+                    : `Delete Garment "${pendingDeleteProduct.name}"?`}
+                </span>
+              </div>
+              <p className="text-slate-600">
+                {isReferenced ? (
+                  <>
+                    SKU <strong>{pendingDeleteProduct.sku}</strong> is linked to historical orders or invoices and cannot be deleted. Mark it <strong>Inactive</strong> instead to hide it from the active catalogue while preserving records.
+                  </>
+                ) : (
+                  <>
+                    This removes SKU <strong>{pendingDeleteProduct.sku}</strong> from the active product catalog. Historical invoice items remain intact.
+                  </>
+                )}
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteProduct(null)}
+                  className="px-3.5 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold"
+                >
+                  Cancel
+                </button>
+                {isReferenced ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const prod = pendingDeleteProduct;
+                      setPendingDeleteProduct(null);
+                      await saveProduct({ ...prod, isActive: false, updatedAt: new Date().toISOString() });
+                    }}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold"
+                  >
+                    Mark Inactive Instead
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const id = pendingDeleteProduct.id;
+                      setPendingDeleteProduct(null);
+                      await deleteProduct(id);
+                    }}
+                    className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+                  >
+                    Delete Product
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

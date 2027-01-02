@@ -36,6 +36,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: [
+            '**/assets/aistudio/**',
             '**/AccountingWorkspace-*.js',
             '**/CustomerManager-*.js',
             '**/CommissionEngineWorkspace-*.js',

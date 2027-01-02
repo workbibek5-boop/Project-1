@@ -25,6 +25,7 @@ import {
   sha256Hex,
   timingSafeEqualHex,
   verifyActivationCode,
+  verifyAdminRecoveryCode,
   verifyPasswordScrypt,
 } from './crypto.ts';
 import type {
@@ -1061,6 +1062,22 @@ export function createServerApp(options: CreateServerAppOptions): express.Expres
       return;
     }
 
+    if (fullAccount.role === 'admin') {
+      const classes = [
+        /[a-z]/.test(newPassword),
+        /[A-Z]/.test(newPassword),
+        /[0-9]/.test(newPassword),
+        /[^A-Za-z0-9]/.test(newPassword),
+      ].filter(Boolean).length;
+      if (newPassword.length < 10 || classes < 3) {
+        res.status(400).json({
+          code: 'WEAK_ADMIN_PASSWORD',
+          error: 'Admin password must be at least 10 characters and include at least 3 of: uppercase, lowercase, number, symbol.',
+        });
+        return;
+      }
+    }
+
     const newHash = await hashPasswordScrypt(newPassword);
     const result = await store!.completeForcedPasswordChange({
       accountId: fullAccount.id,
@@ -1089,6 +1106,286 @@ export function createServerApp(options: CreateServerAppOptions): express.Expres
       profileCompleted: Boolean(result.data?.profileCompletedAt),
       csrfToken,
       expiresAt,
+    });
+  }));
+
+  // --- ADMIN ACCOUNT & SECURITY SETTINGS (Super Admin self-service; preserves immutable account.id) ---
+  const changeAdminUserIdSchema = z
+    .object({
+      newUserNumber: z
+        .string()
+        .trim()
+        .min(3, 'Admin User ID must be at least 3 characters.')
+        .max(64, 'Admin User ID must be 64 characters or fewer.')
+        .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/, 'Use only letters, numbers, hyphens, or underscores.'),
+      currentPassword: z.string().min(1, 'Current password is required to change Admin User ID.').max(200),
+    })
+    .strict();
+
+  app.get('/api/admin/account/security', requireAuth, requireAdmin, asyncHandler(async (req: AuthedRequest, res) => {
+    const overview = await store!.getAdminAccountSecurityOverview(req.auth!.account.id);
+    if (!overview) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'Admin account not found.' });
+      return;
+    }
+    res.status(200).json({
+      account: {
+        ...overview.account,
+        adminRoleCode: resolveEffectiveAdminRole(req.auth!.account),
+      },
+      passwordUpdatedAt: overview.passwordUpdatedAt,
+      recovery: {
+        mode: 'trusted_terminal_challenge' as const,
+        emailOtpConfigured: false,
+        publicUserIdResetAllowed: false,
+        cliCommand: 'npm run db:issue-admin-recovery',
+        note: 'Manual credential reset without the old password requires a short-lived, single-use recovery code generated on the trusted server terminal (npm run db:issue-admin-recovery). Email OTP is not configured, and unauthenticated User-ID-only reset is disabled.',
+      },
+      history: overview.history,
+    });
+  }));
+
+  app.get('/api/admin/account/check-user-id', requireAuth, requireAdmin, asyncHandler(async (req: AuthedRequest, res) => {
+    if (resolveEffectiveAdminRole(req.auth!.account) !== 'super_admin') {
+      res.status(403).json({ code: 'SUPER_ADMIN_REQUIRED', error: 'Only Super Admin can change the Admin User ID.' });
+      return;
+    }
+    const rawCandidate = String(req.query.userNumber || '').trim();
+    const normalized = rawCandidate.toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9_-]{2,63}$/.test(normalized)) {
+      res.status(200).json({
+        normalized,
+        available: false,
+        isCurrent: false,
+        validFormat: false,
+        message: 'Use 3–64 characters: letters, numbers, hyphens, or underscores.',
+      });
+      return;
+    }
+    const check = await store!.checkAdminUserNumberAvailability(normalized, req.auth!.account.id);
+    res.status(200).json({
+      ...check,
+      validFormat: true,
+      message: check.isCurrent
+        ? 'This is your current Admin User ID.'
+        : check.available
+        ? 'User ID is available.'
+        : 'That User ID is already in use by another account.',
+    });
+  }));
+
+  app.post('/api/admin/account/change-user-id', requireAuth, requireAdmin, asyncHandler(async (req: AuthedRequest, res) => {
+    if (resolveEffectiveAdminRole(req.auth!.account) !== 'super_admin') {
+      res.status(403).json({ code: 'SUPER_ADMIN_REQUIRED', error: 'Only Super Admin can change the Admin User ID.' });
+      return;
+    }
+    const parsed = changeAdminUserIdSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        error: parsed.error.issues[0]?.message || 'Invalid User ID or password input.',
+      });
+      return;
+    }
+    const fullAccount = await store!.findAccountById(req.auth!.account.id);
+    if (!fullAccount) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'Admin account not found.' });
+      return;
+    }
+    const validCurrent = await verifyPasswordScrypt(parsed.data.currentPassword, fullAccount.passwordHash);
+    if (!validCurrent) {
+      res.status(401).json({
+        code: 'INVALID_CURRENT_PASSWORD',
+        error: 'Current password is incorrect.',
+      });
+      return;
+    }
+
+    const result = await store!.updateAdminUserNumberInPlace({
+      accountId: fullAccount.id,
+      newUserNumber: parsed.data.newUserNumber,
+      actorId: fullAccount.id,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ code: result.code, error: result.error });
+      return;
+    }
+
+    const { account: updatedAccount, previousUserNumber } = result.data!;
+    const { expiresAt, csrfToken } = await issueSession(req, res, updatedAccount);
+    res.status(200).json({
+      success: true,
+      message: `Admin User ID updated from ${previousUserNumber} to ${updatedAccount.userNumber}. Existing account identity preserved.`,
+      previousUserNumber,
+      account: {
+        id: updatedAccount.id,
+        userNumber: updatedAccount.userNumber,
+        role: updatedAccount.role,
+        fullName: updatedAccount.fullName,
+        businessName: updatedAccount.businessName,
+        phone: updatedAccount.phone,
+        email: updatedAccount.email,
+        packageCategory: updatedAccount.packageCategory,
+        pricingCategory: updatedAccount.pricingCategory,
+        paymentVerified: updatedAccount.paymentVerified,
+        status: updatedAccount.status,
+        approvalStatus: updatedAccount.approvalStatus,
+        legacyMigrationRequired: updatedAccount.legacyMigrationRequired,
+        lastLoginAt: updatedAccount.lastLoginAt,
+        createdAt: updatedAccount.createdAt,
+        updatedAt: updatedAccount.updatedAt,
+      },
+      csrfToken,
+      expiresAt,
+    });
+  }));
+
+  // --- OWNER-CONTROLLED MANUAL ADMIN CREDENTIAL RESET (One-time trusted-terminal challenge) ---
+  const RECOVERY_RATE_MAX = 5;
+  const RECOVERY_RATE_WINDOW_MS = 15 * 60 * 1000;
+  const RECOVERY_RATE_LOCK_MS = 15 * 60 * 1000;
+
+  const verifyAdminRecoverySchema = z
+    .object({
+      currentUserNumber: z.string().trim().min(2).max(64),
+      recoveryCode: z.string().trim().min(16, 'Enter the complete one-time recovery code.').max(64),
+    })
+    .strict();
+
+  const completeAdminRecoverySchema = z
+    .object({
+      currentUserNumber: z.string().trim().min(2).max(64),
+      recoveryCode: z.string().trim().min(16, 'Enter the complete one-time recovery code.').max(64),
+      newUserNumber: z
+        .string()
+        .trim()
+        .min(3, 'New Admin User ID must be at least 3 characters.')
+        .max(64, 'New Admin User ID must be 64 characters or fewer.')
+        .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/, 'Use only letters, numbers, hyphens, or underscores.'),
+      newPassword: z.string().min(12, 'New Admin password must be at least 12 characters.').max(200),
+      confirmPassword: z.string().min(12, 'Please confirm your new Admin password.').max(200),
+      confirmed: z.literal(true, {
+        message: 'Explicit confirmation is required before resetting Admin credentials.',
+      }),
+    })
+    .strict()
+    .refine((v) => v.newPassword === v.confirmPassword, {
+      message: 'New password and confirm password do not match.',
+      path: ['confirmPassword'],
+    });
+
+  function isStrongRecoveryAdminPassword(pw: string): boolean {
+    if (pw.length < 12) return false;
+    return (
+      /[A-Z]/.test(pw) &&
+      /[a-z]/.test(pw) &&
+      /[0-9]/.test(pw) &&
+      /[^A-Za-z0-9]/.test(pw)
+    );
+  }
+
+  app.post('/api/auth/admin/recovery/verify-challenge', checkOrigin, requireStore, asyncHandler(async (req, res) => {
+    const parsed = verifyAdminRecoverySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        error: parsed.error.issues[0]?.message || 'Enter your current Admin User ID and one-time recovery code.',
+      });
+      return;
+    }
+
+    const bucketKey = `admin_recovery_verify:${getClientIp(req)}:${parsed.data.currentUserNumber.trim().toUpperCase()}`;
+    const rl = await store!.checkRateLimit(bucketKey, RECOVERY_RATE_MAX, RECOVERY_RATE_WINDOW_MS, RECOVERY_RATE_LOCK_MS);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: `Too many recovery verification attempts. Try again in ${rl.retryAfterSeconds} seconds.`,
+      });
+      return;
+    }
+
+    const result = await store!.verifyAdminRecoveryChallenge({
+      userNumber: parsed.data.currentUserNumber,
+      recoveryCode: parsed.data.recoveryCode,
+      verifyChallengeFn: verifyAdminRecoveryCode,
+    });
+    if (!result.ok || !result.data) {
+      await store!.recordRateLimitFailure(bucketKey, RECOVERY_RATE_MAX, RECOVERY_RATE_WINDOW_MS, RECOVERY_RATE_LOCK_MS);
+      res.status(401).json({
+        code: 'INVALID_RECOVERY_CHALLENGE',
+        error: 'Invalid or expired one-time recovery challenge.',
+      });
+      return;
+    }
+
+    const rawId = result.data.accountId;
+    const maskedId = rawId.length > 10 ? `${rawId.slice(0, 6)}…${rawId.slice(-4)}` : rawId;
+    res.status(200).json({
+      verified: true,
+      currentUserNumber: result.data.userNumber,
+      role: result.data.adminRoleCode,
+      immutableAccountIdMasked: maskedId,
+      expiresAt: result.data.expiresAt,
+    });
+  }));
+
+  app.post('/api/auth/admin/recovery/complete-reset', checkOrigin, requireStore, asyncHandler(async (req, res) => {
+    const parsed = completeAdminRecoverySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        error: parsed.error.issues[0]?.message || 'Please check all manual reset fields.',
+      });
+      return;
+    }
+    if (!isStrongRecoveryAdminPassword(parsed.data.newPassword)) {
+      res.status(400).json({
+        code: 'WEAK_ADMIN_PASSWORD',
+        error: 'New Admin password must be at least 12 characters and include uppercase, lowercase, a number, and a symbol.',
+      });
+      return;
+    }
+
+    const bucketKey = `admin_recovery_reset:${getClientIp(req)}:${parsed.data.currentUserNumber.trim().toUpperCase()}`;
+    const rl = await store!.checkRateLimit(bucketKey, RECOVERY_RATE_MAX, RECOVERY_RATE_WINDOW_MS, RECOVERY_RATE_LOCK_MS);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: `Too many recovery reset attempts. Try again in ${rl.retryAfterSeconds} seconds.`,
+      });
+      return;
+    }
+
+    const newPasswordHash = await hashPasswordScrypt(parsed.data.newPassword);
+    const result = await store!.completeOwnerAuthorizedAdminReset({
+      currentUserNumber: parsed.data.currentUserNumber,
+      recoveryCode: parsed.data.recoveryCode,
+      newUserNumber: parsed.data.newUserNumber,
+      newPasswordHash,
+      verifyChallengeFn: verifyAdminRecoveryCode,
+    });
+    if (!result.ok || !result.data) {
+      if (result.status === 401) {
+        await store!.recordRateLimitFailure(bucketKey, RECOVERY_RATE_MAX, RECOVERY_RATE_WINDOW_MS, RECOVERY_RATE_LOCK_MS);
+      }
+      res.status(result.status).json({
+        code: result.code || 'RECOVERY_RESET_FAILED',
+        error: result.error || 'Could not complete owner-authorized credential reset.',
+      });
+      return;
+    }
+
+    // Clear session cookie so a fresh login with the new credentials is strictly required
+    res.setHeader('Set-Cookie', buildClearSessionCookie(cookieSecure));
+    res.status(200).json({
+      success: true,
+      message: `Super Admin credentials updated (${result.data.previousUserNumber} → ${result.data.newUserNumber}). All previous sessions and recovery codes were revoked. Please sign in with your new credentials.`,
+      previousUserNumber: result.data.previousUserNumber,
+      newUserNumber: result.data.newUserNumber,
+      revokedSessionCount: result.data.revokedSessionCount,
+      requiresFreshLogin: true,
     });
   }));
 
@@ -3280,7 +3577,7 @@ export function createServerApp(options: CreateServerAppOptions): express.Expres
     const directPayablePaise = directIncomePaise;
     const directReservePaise = 0;
 
-    // L1–L6 ONLY (5/10/8/7/6/6 = 42% on ORIGINAL package amount; L7/L8+ removed from active calculation)
+    // L1–L6 ONLY (5/10/8/7/7/6 = 43% max; L1–L5 = 37% active default, L6 disabled by default; L7/L8+ removed)
     const l1ToL6Rows = split.levelBreakdownPaise
       .filter((row) => row.level >= 1 && row.level <= MAX_COMMISSION_LEVEL)
       .map((row) => {

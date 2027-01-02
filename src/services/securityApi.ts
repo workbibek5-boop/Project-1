@@ -741,4 +741,87 @@ export const securityApi = {
     apiRequest<{ orders: any[]; source: string }>(
       `/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`
     ),
+
+  getAdminAccountSecurity: () =>
+    apiRequest<{
+      account: ServerSafeAccountDto & { adminRoleCode?: string | null };
+      passwordUpdatedAt: string | null;
+      recovery: {
+        mode: 'cli_only' | 'trusted_terminal_challenge';
+        emailOtpConfigured: boolean;
+        publicUserIdResetAllowed: boolean;
+        cliCommand: string;
+        note: string;
+      };
+      history: Array<{
+        id: string;
+        action: string;
+        actorId: string;
+        actorRole: string;
+        createdAt: string;
+        summary: string;
+        previousUserNumber?: string | null;
+        newUserNumber?: string | null;
+      }>;
+    }>('/api/admin/account/security'),
+
+  checkAdminUserIdAvailability: (userNumber: string) =>
+    apiRequest<{ normalized: string; available: boolean; isCurrent: boolean; validFormat: boolean; message?: string }>(
+      `/api/admin/account/check-user-id?userNumber=${encodeURIComponent(userNumber)}`
+    ),
+
+  async changeAdminUserId(payload: { newUserNumber: string; currentPassword: string }) {
+    const res = await apiRequest<{
+      success: boolean;
+      message: string;
+      previousUserNumber: string;
+      account: ServerSafeAccountDto;
+      csrfToken: string;
+      expiresAt: string;
+    }>('/api/admin/account/change-user-id', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data?.csrfToken) {
+      inMemoryCsrfToken = res.data.csrfToken;
+    }
+    return res;
+  },
+
+  verifyAdminRecoveryChallenge: (payload: { currentUserNumber: string; recoveryCode: string }) =>
+    apiRequest<{
+      verified: boolean;
+      currentUserNumber: string;
+      role: string;
+      immutableAccountIdMasked: string;
+      expiresAt: string;
+    }>('/api/auth/admin/recovery/verify-challenge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  async completeOwnerAuthorizedAdminReset(payload: {
+    currentUserNumber: string;
+    recoveryCode: string;
+    newUserNumber: string;
+    newPassword: string;
+    confirmPassword: string;
+    confirmed: true;
+  }) {
+    const res = await apiRequest<{
+      success: boolean;
+      message: string;
+      previousUserNumber: string;
+      newUserNumber: string;
+      revokedSessionCount: number;
+      requiresFreshLogin: boolean;
+    }>('/api/auth/admin/recovery/complete-reset', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      inMemoryCsrfToken = null;
+    }
+    return res;
+  },
 };

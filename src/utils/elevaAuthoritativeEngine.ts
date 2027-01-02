@@ -186,12 +186,14 @@ export const DEFAULT_DEMONSTRATION_TDS_BPS: ApprovedTdsConfigBps = {
 };
 
 export const AUTHORITATIVE_GPG_DEFAULTS = {
-  personalGpgPaise: 250000, // ₹2,500.00/month (41% = ₹1,025.00 gross)
-  teamGpgPaise: 450000, // ₹4,500.00/month (41% = ₹1,845.00 gross)
+  personalGpgPaise: 250000, // ₹2,500.00/month (41% = ₹1,025.00 gross | 10% TDS ₹102.50 | Net ₹922.50)
+  teamGpgPaise: 450000, // ₹4,500.00/month (41% = ₹1,845.00 gross | 10% TDS ₹184.50 | Net ₹1,660.50)
   defaultRateBps: 4100, // 41.00%
-  defaultTdsBps: 0, // Pending verified tax configuration (never invent rates)
-  shirtQtyPerMonth: 1,
+  defaultTdsBps: 1000, // 10.00% approved GPG TDS
+  shirtQtyPerMonth: 1, // Personal: 1 Shirt + 1 Pant
   pantQtyPerMonth: 1,
+  teamShirtQtyPerMonth: 2, // Team: 2 Shirts + 1 Pant
+  teamPantQtyPerMonth: 1,
   tokenGenerationStartDay: 15,
   gracePeriodDays: 5,
   seniorOverrideRateBps: 200, // 2.00% per eligible Senior S deducted from lower-rank payout
@@ -237,59 +239,59 @@ export const AUTHORITATIVE_CATEGORY_RULES: Record<AuthPackageCode, Authoritative
   C: {
     code: 'C',
     name: 'Count (Package C)',
-    packagePricePaise: 10100000, // ₹1,01,000.00
+    packagePricePaise: 10100000, // ₹1,01,000.00 (Purchase Limit, GST-exclusive)
     rapidMoneyPaise: 0, // Active Rapid Money not assumed until funding source is approved
     legacyRapidMoneyReferencePaise: 2086000, // ₹20,860.00 legacy reference for dual-view feasibility
     rapidMoneyRecipient: 'NONE',
-    productAllocationBps: 2500, // 25% = ₹25,250.00 Product Entitlement (separate from cash/token)
-    productAllocationPaise: 2525000,
+    productAllocationBps: 10000, // 100% = ₹1,01,000.00 Purchase Limit (separate from GST)
+    productAllocationPaise: 10100000,
     directUplinePaise: 1791000, // ₹17,910.00 Direct Income (Sponsor)
     generatesUplineLevels: true,
     commissionEligibleWhileBase: true,
     canUpgradeTo: [],
     carryForwardBvOnUpgrade: true,
     priceStatus: 'confirmed',
-    gstStatus: 'pending_confirmation',
-    defaultGstBps: 0, // Configurable pending final package-specific GST approval
-    notes: 'Owner-approved Package C: Price/BV ₹1,01,000 | Product Entitlement ₹25,250 (25%, separate from cash/token) | Direct ₹17,910. Legacy Rapid ₹20,860 tracked separately for feasibility.',
+    gstStatus: 'confirmed',
+    defaultGstBps: 1200, // 12% GST → ₹1,13,120.00 Invoice Total
+    notes: 'Approved Package C: Purchase Limit ₹1,01,000 | GST 12% (₹12,120) | Invoice ₹1,13,120 | Direct ₹17,910. GST stays separate from Purchase Limit.',
   },
   B: {
     code: 'B',
     name: 'Baron (Package B)',
-    packagePricePaise: 3500000, // ₹35,000.00
+    packagePricePaise: 3500000, // ₹35,000.00 (Purchase Limit, GST-exclusive)
     rapidMoneyPaise: 0, // Active Rapid Money not assumed until funding source is approved
     legacyRapidMoneyReferencePaise: 700000, // ₹7,000.00 legacy reference for dual-view feasibility
     rapidMoneyRecipient: 'NONE',
-    productAllocationBps: 2500, // 25% = ₹8,750.00 Product Entitlement (separate from cash/token)
-    productAllocationPaise: 875000,
+    productAllocationBps: 10000, // 100% = ₹35,000.00 Purchase Limit (separate from GST)
+    productAllocationPaise: 3500000,
     directUplinePaise: 620644, // ₹6,206.44 Direct Income (Sponsor)
     generatesUplineLevels: true,
     commissionEligibleWhileBase: true,
     canUpgradeTo: ['C'],
     carryForwardBvOnUpgrade: true,
     priceStatus: 'confirmed',
-    gstStatus: 'pending_confirmation',
-    defaultGstBps: 0,
-    notes: 'Owner-approved Package B: Price/BV ₹35,000 | Product Entitlement ₹8,750 (25%, separate from cash/token) | Direct ₹6,206.44. Legacy Rapid ₹7,000 tracked separately for feasibility.',
+    gstStatus: 'confirmed',
+    defaultGstBps: 1200, // 12% GST → ₹39,200.00 Invoice Total
+    notes: 'Approved Package B: Purchase Limit ₹35,000 | GST 12% (₹4,200) | Invoice ₹39,200 | Direct ₹6,206.44. GST stays separate from Purchase Limit.',
   },
   F: {
     code: 'F',
     name: 'Franchise (Package F)',
-    packagePricePaise: 700000, // ₹7,000.00
+    packagePricePaise: 700000, // ₹7,000.00 (Purchase Limit, GST-exclusive)
     rapidMoneyPaise: 0,
     legacyRapidMoneyReferencePaise: 0,
     rapidMoneyRecipient: 'NONE',
-    productAllocationBps: 0,
-    productAllocationPaise: 0,
+    productAllocationBps: 10000, // 100% = ₹7,000.00 Purchase Limit (0% GST)
+    productAllocationPaise: 700000,
     directUplinePaise: 0,
-    generatesUplineLevels: true, // Owner-approved: F purchases generate eligible upline L1–L5 (₹2,590)
-    commissionEligibleWhileBase: false, // Owner-approved: F members CANNOT RECEIVE commission until upgraded to B or C
+    generatesUplineLevels: true, // Owner-approved: F purchases generate eligible upline L1–L5
+    commissionEligibleWhileBase: false, // F members CANNOT receive L1–L5 commission until upgraded to B or C
     canUpgradeTo: ['B', 'C'],
     carryForwardBvOnUpgrade: true,
     priceStatus: 'confirmed',
-    gstStatus: 'pending_confirmation',
-    defaultGstBps: 0,
-    notes: 'Owner-approved Package F: Price/BV ₹7,000 | Product Entitlement ₹0 | Direct ₹0. Generates eligible upline L1–L5 (₹2,590); F members cannot receive commission until upgraded to B or C (BV carries forward).',
+    gstStatus: 'confirmed',
+    defaultGstBps: 0, // 0% GST → ₹7,000.00 Invoice Total
+    notes: 'Approved Package F: Purchase Limit ₹7,000 | GST 0% | Invoice ₹7,000 | Direct ₹0. F members cannot receive L1–L5 commission until upgraded to B or C.',
   },
 };
 
@@ -979,8 +981,16 @@ export function evaluateAuthoritativeGpg(params: {
     staysInTeamBv: true,
     incomeRedirectedToCompanyReserve: !isQualified,
     unusedProductEntitlementPreserved: true,
-    shirtEntitlementQty: isQualified ? 1 : 0,
-    pantEntitlementQty: isQualified ? 1 : 0,
+    shirtEntitlementQty: teamQualified
+      ? AUTHORITATIVE_GPG_DEFAULTS.teamShirtQtyPerMonth
+      : personalQualified
+      ? AUTHORITATIVE_GPG_DEFAULTS.shirtQtyPerMonth
+      : 0,
+    pantEntitlementQty: teamQualified
+      ? AUTHORITATIVE_GPG_DEFAULTS.teamPantQtyPerMonth
+      : personalQualified
+      ? AUTHORITATIVE_GPG_DEFAULTS.pantQtyPerMonth
+      : 0,
     formulaTrace: [
       `Active GPG Type (mutually exclusive): ${(isQualified ? activeGpgType : 'none').toUpperCase()}`,
       `Renewal Amount: ${formatInrFromPaise(isQualified ? renewalAmountPaise : 0)} × ${(gpgRateBps / 100).toFixed(2)}% = ${formatInrFromPaise(gpgGrossPaise)} gross`,

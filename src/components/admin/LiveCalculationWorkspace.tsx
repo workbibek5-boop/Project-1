@@ -50,6 +50,7 @@ import {
 } from '../../utils/elevaCalculationPipeline';
 import { IndividualIncomeStatementModal } from './IndividualIncomeStatementModal';
 import { AuthoritativeCommandPanel } from './AuthoritativeCommandPanel';
+import { TabPillGuide } from '../common/ElevaInteractions';
 
 interface CalculationBatchRow {
   id: string;
@@ -311,35 +312,17 @@ export const LiveCalculationWorkspace: React.FC = () => {
             Single authoritative engine (`elevaAuthoritativeEngine.ts` + `elevaCalculationPipeline.ts`). Never marks Pending income as Paid automatically.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#efebe0] p-1 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setMode('pg_controls')}
-            className={`rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-              mode === 'pg_controls' ? 'bg-white text-[#143f2c] shadow-2xs' : 'text-[#26364A]'
-            }`}
-          >
-            PG Controls &amp; Reconciliation
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('pre_pg_sandbox')}
-            className={`rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-              mode === 'pre_pg_sandbox' ? 'bg-white text-[#143f2c] shadow-2xs' : 'text-[#26364A]'
-            }`}
-          >
-            Pre-PG Calculation Engine [TEST]
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('live_pg')}
-            className={`rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-              mode === 'live_pg' ? 'bg-white text-[#143f2c] shadow-2xs' : 'text-[#26364A]'
-            }`}
-          >
-            Live PostgreSQL Batches
-          </button>
-        </div>
+        <TabPillGuide<'pg_controls' | 'pre_pg_sandbox' | 'live_pg'>
+          ariaLabel="Calculation workspace mode"
+          variant="cream"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { id: 'pg_controls', label: 'PG Controls & Reconciliation' },
+            { id: 'pre_pg_sandbox', label: 'Pre-PG Engine [TEST]' },
+            { id: 'live_pg', label: 'Live PG Batches' },
+          ]}
+        />
       </div>
 
       {/* Missing Configuration Lock Banner (Always honest!) */}

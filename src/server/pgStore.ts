@@ -2621,7 +2621,8 @@ export class PostgresPackageLimitStore implements AuthoritativeBackendStore {
         updates.push({ id: it.id, approvedQty: aq, sub, gst, total });
       }
       const newGrand = roundMoney(newSub + newGst);
-      const amtDelta = roundMoney(newGrand - order.reservedAmount);
+      // Product Entitlement reservation is strictly GST-exclusive (newSub), matching createOrder and dispatchOrder.
+      const amtDelta = roundMoney(newSub - order.reservedAmount);
       const qtyDelta = newQty - order.reservedQuantity;
 
       if (summary.approvedLimit > 0 && amtDelta > summary.remainingAmount + 0.001) {
@@ -2664,7 +2665,7 @@ export class PostgresPackageLimitStore implements AuthoritativeBackendStore {
       await client.query(
         `UPDATE central_orders
          SET order_number = $2, status = 'Approved', subtotal_amount = $3, gst_amount = $4, grand_total_amount = $5,
-             reserved_amount = $5, reserved_quantity = $6, approved_by = $7, approved_at = now(), updated_at = now()
+             reserved_amount = $3, reserved_quantity = $6, approved_by = $7, approved_at = now(), updated_at = now()
          WHERE id = $1`,
         [order.id, ordNum, newSub, newGst, newGrand, newQty, params.actorId]
       );
@@ -2988,5 +2989,449 @@ export class PostgresPackageLimitStore implements AuthoritativeBackendStore {
   }
   createHistoricalBackup(params: Parameters<PostgresMatrixIntegrationService['createHistoricalBackup']>[0]) {
     return this.matrixService.createHistoricalBackup(params);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin Account & Security Settings (preserves immutable account.id)
+  // ---------------------------------------------------------------------------
+
+  async getAdminAccountSecurityOverview(accountId: string): Promise<{
+    account: SafeAccountProfile;
+    passwordUpdatedAt: string | null;
+    history: Array<{
+      id: string;
+      action: string;
+      actorId: string;
+      actorRole: string;
+      createdAt: string;
+      summary: string;
+      previousUserNumber?: string | null;
+      newUserNumber?: string | null;
+    }>;
+  } | null> {
+    const accRes = await this.pool.query(
+      `SELECT * FROM accounts WHERE id = $1 AND role = 'admin' LIMIT 1`,
+      [accountId]
+    );
+    if (accRes.rows.length === 0) return null;
+    const row = accRes.rows[0];
+    const safe = sanitizeAccount(mapAccount(row));
+    const passwordUpdatedAt = row.password_updated_at ? new Date(row.password_updated_at).toISOString() : null;
+
+    const audRes = await this.pool.query(
+      `SELECT id, action, actor_id, actor_role, before_jsonb, after_jsonb, created_at
+       FROM audit_logs
+       WHERE (entity_type = 'accounts' AND entity_id = $1)
+         AND action IN (
+           'ADMIN_CREDENTIAL_CREATED',
+           'ADMIN_CREDENTIAL_ROTATED',
+           'ADMIN_USER_ID_CHANGED',
+           'ADMIN_RECOVERY_CHALLENGE_ISSUED',
+           'ADMIN_OWNER_RECOVERY_RESET',
+           'PASSWORD_CHANGED',
+           'ADMIN_OWNER_CLAIMED'
+         )
+       ORDER BY created_at DESC
+       LIMIT 25`,
+      [accountId]
+    );
+
+    const history = audRes.rows.map((r) => {
+      const beforeObj = r.before_jsonb && typeof r.before_jsonb === 'object' ? (r.before_jsonb as Record<string, unknown>) : {};
+      const afterObj = r.after_jsonb && typeof r.after_jsonb === 'object' ? (r.after_jsonb as Record<string, unknown>) : {};
+      const prevId = typeof beforeObj.userNumber === 'string' ? beforeObj.userNumber : null;
+      const nextId = typeof afterObj.userNumber === 'string' ? afterObj.userNumber : null;
+      let summary = String(r.action);
+      if (r.action === 'ADMIN_OWNER_RECOVERY_RESET') {
+        summary = prevId && nextId
+          ? `Owner-authorized credential reset (${prevId} → ${nextId}); all sessions & challenge revoked`
+          : 'Owner-authorized credential reset completed; all sessions & challenge revoked';
+      } else if (r.action === 'ADMIN_RECOVERY_CHALLENGE_ISSUED') {
+        summary = 'One-time recovery challenge issued from trusted terminal';
+      } else if (r.action === 'ADMIN_USER_ID_CHANGED') {
+        summary = prevId && nextId ? `Admin User ID changed from ${prevId} to ${nextId}` : 'Admin User ID updated';
+      } else if (r.action === 'PASSWORD_CHANGED') {
+        summary = 'Account password updated; prior sessions revoked';
+      } else if (r.action === 'ADMIN_CREDENTIAL_ROTATED') {
+        summary = 'Admin credential rotated via server recovery script';
+      } else if (r.action === 'ADMIN_CREDENTIAL_CREATED' || r.action === 'ADMIN_OWNER_CLAIMED') {
+        summary = 'Super Admin account initialized';
+      }
+      return {
+        id: String(r.id),
+        action: String(r.action),
+        actorId: String(r.actor_id),
+        actorRole: String(r.actor_role),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        summary,
+        previousUserNumber: prevId,
+        newUserNumber: nextId,
+      };
+    });
+
+    return { account: safe, passwordUpdatedAt, history };
+  }
+
+  async checkAdminUserNumberAvailability(
+    candidateUserNumber: string,
+    excludeAccountId: string
+  ): Promise<{ normalized: string; available: boolean; isCurrent: boolean }> {
+    const normalized = candidateUserNumber.trim().toUpperCase();
+    const res = await this.pool.query(
+      `SELECT id FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) LIMIT 1`,
+      [normalized]
+    );
+    if (res.rows.length === 0) {
+      return { normalized, available: true, isCurrent: false };
+    }
+    const existingId = String(res.rows[0].id);
+    if (existingId === excludeAccountId) {
+      return { normalized, available: true, isCurrent: true };
+    }
+    return { normalized, available: false, isCurrent: false };
+  }
+
+  async updateAdminUserNumberInPlace(params: {
+    accountId: string;
+    newUserNumber: string;
+    actorId: string;
+  }): Promise<StoreActionResult<{ account: ServerAccount; previousUserNumber: string; revokedSessionCount: number }>> {
+    const normalizedNew = params.newUserNumber.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9_-]{2,63}$/.test(normalizedNew)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_USER_ID_FORMAT',
+        error: 'Admin User ID must be 3–64 characters using letters, numbers, hyphens, or underscores.',
+      };
+    }
+
+    return this.withTx(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('eleva_admin_user_number_change'))`);
+
+      const currentRes = await client.query(
+        `SELECT * FROM accounts WHERE id = $1 LIMIT 1 FOR UPDATE`,
+        [params.accountId]
+      );
+      if (currentRes.rows.length === 0) {
+        return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Admin account not found.' };
+      }
+      const current = mapAccount(currentRes.rows[0]);
+      if (current.role !== 'admin' || current.isArchived || current.status !== 'active') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ADMIN_ACCOUNT_INACTIVE',
+          error: 'Only an active Super Admin account can update its User ID.',
+        };
+      }
+      if (current.userNumber.trim().toUpperCase() === normalizedNew) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'USER_ID_UNCHANGED',
+          error: 'New Admin User ID must be different from your current User ID.',
+        };
+      }
+
+      const dupRes = await client.query(
+        `SELECT id FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) AND id <> $2 LIMIT 1`,
+        [normalizedNew, current.id]
+      );
+      if (dupRes.rows.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'USER_ID_ALREADY_EXISTS',
+          error: 'That User ID is already assigned to another account. Please choose a unique Admin User ID.',
+        };
+      }
+
+      const previousUserNumber = current.userNumber;
+      const updRes = await client.query(
+        `UPDATE accounts
+         SET user_number = $2,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [current.id, normalizedNew]
+      );
+      const updated = mapAccount(updRes.rows[0]);
+
+      const revokeRes = await client.query(
+        `UPDATE auth_sessions SET revoked_at = now() WHERE account_id = $1 AND revoked_at IS NULL`,
+        [current.id]
+      );
+      const revokedSessionCount = Number(revokeRes.rowCount ?? 0);
+
+      await this.appendAuditLog(client, {
+        actorType: 'admin',
+        actorId: params.actorId,
+        actorRole: current.adminRoleCode || 'super_admin',
+        action: 'ADMIN_USER_ID_CHANGED',
+        entityType: 'accounts',
+        entityId: updated.id,
+        before: { userNumber: previousUserNumber },
+        after: { userNumber: updated.userNumber, immutableAccountId: updated.id, revokedSessionCount },
+      });
+
+      return {
+        ok: true,
+        status: 200,
+        data: { account: updated, previousUserNumber, revokedSessionCount },
+      };
+    });
+  }
+
+  async issueAdminRecoveryChallenge(params: {
+    targetUserNumber: string;
+    challengeHash: string;
+    expiresAt: string;
+    actorId: string;
+  }): Promise<StoreActionResult<{ accountId: string; userNumber: string; expiresAt: string }>> {
+    const normalized = params.targetUserNumber.trim().toUpperCase();
+    if (!normalized || !params.challengeHash.startsWith('$scrypt$')) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_CHALLENGE',
+        error: 'Target Admin User ID and salted scrypt challenge hash are required.',
+      };
+    }
+
+    return this.withTx(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('eleva_admin_owner_recovery'))`);
+      const res = await client.query(
+        `SELECT * FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) LIMIT 1 FOR UPDATE`,
+        [normalized]
+      );
+      if (res.rows.length === 0) {
+        return { ok: false, status: 404, code: 'NOT_FOUND', error: `Admin account ${normalized} not found.` };
+      }
+      const acc = mapAccount(res.rows[0]);
+      if (acc.role !== 'admin' || acc.adminRoleCode !== 'super_admin' || acc.isArchived || acc.status !== 'active') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'SUPER_ADMIN_REQUIRED',
+          error: 'Recovery challenges can only be issued for an active Super Admin account.',
+        };
+      }
+
+      await client.query(
+        `UPDATE accounts
+         SET activation_code_hash = $2,
+             activation_expires_at = $3,
+             updated_at = now()
+         WHERE id = $1`,
+        [acc.id, params.challengeHash, params.expiresAt]
+      );
+
+      await client.query(`DELETE FROM auth_rate_limits WHERE bucket_key LIKE 'admin_recovery%'`);
+
+      await this.appendAuditLog(client, {
+        actorType: 'system',
+        actorId: params.actorId,
+        actorRole: 'super_admin',
+        action: 'ADMIN_RECOVERY_CHALLENGE_ISSUED',
+        entityType: 'accounts',
+        entityId: acc.id,
+        after: {
+          userNumber: acc.userNumber,
+          immutableAccountId: acc.id,
+          expiresAt: params.expiresAt,
+          channel: 'trusted_terminal_cli',
+        },
+      });
+
+      return {
+        ok: true,
+        status: 200,
+        data: { accountId: acc.id, userNumber: acc.userNumber, expiresAt: params.expiresAt },
+      };
+    });
+  }
+
+  async verifyAdminRecoveryChallenge(params: {
+    userNumber: string;
+    recoveryCode: string;
+    verifyChallengeFn: (code: string, storedHash: string | null | undefined) => Promise<boolean>;
+  }): Promise<StoreActionResult<{ accountId: string; userNumber: string; adminRoleCode: string; expiresAt: string }>> {
+    const normalized = params.userNumber.trim().toUpperCase();
+    const res = await this.pool.query(
+      `SELECT * FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) LIMIT 1`,
+      [normalized]
+    );
+    if (res.rows.length === 0) {
+      return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+    }
+    const acc = mapAccount(res.rows[0]);
+    if (
+      acc.role !== 'admin' ||
+      acc.adminRoleCode !== 'super_admin' ||
+      acc.isArchived ||
+      acc.status !== 'active' ||
+      !acc.activationCodeHash ||
+      !acc.activationExpiresAt ||
+      Date.now() > Date.parse(acc.activationExpiresAt)
+    ) {
+      return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+    }
+
+    const ok = await params.verifyChallengeFn(params.recoveryCode, acc.activationCodeHash);
+    if (!ok) {
+      return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        accountId: acc.id,
+        userNumber: acc.userNumber,
+        adminRoleCode: acc.adminRoleCode,
+        expiresAt: acc.activationExpiresAt,
+      },
+    };
+  }
+
+  async completeOwnerAuthorizedAdminReset(params: {
+    currentUserNumber: string;
+    recoveryCode: string;
+    newUserNumber: string;
+    newPasswordHash: string;
+    verifyChallengeFn: (code: string, storedHash: string | null | undefined) => Promise<boolean>;
+  }): Promise<
+    StoreActionResult<{
+      accountId: string;
+      previousUserNumber: string;
+      newUserNumber: string;
+      adminRoleCode: string;
+      revokedSessionCount: number;
+    }>
+  > {
+    const normalizedCurrent = params.currentUserNumber.trim().toUpperCase();
+    const normalizedNew = params.newUserNumber.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9_-]{2,63}$/.test(normalizedNew)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_USER_ID_FORMAT',
+        error: 'New Admin User ID must be 3–64 characters using letters, numbers, hyphens, or underscores.',
+      };
+    }
+    if (!params.newPasswordHash || !params.newPasswordHash.startsWith('$scrypt$')) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_PASSWORD_HASH',
+        error: 'Password hash must be generated securely on the server.',
+      };
+    }
+
+    return this.withTx(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('eleva_admin_owner_recovery'))`);
+
+      const curRes = await client.query(
+        `SELECT * FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) LIMIT 1 FOR UPDATE`,
+        [normalizedCurrent]
+      );
+      if (curRes.rows.length === 0) {
+        return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+      }
+      const current = mapAccount(curRes.rows[0]);
+      if (
+        current.role !== 'admin' ||
+        current.adminRoleCode !== 'super_admin' ||
+        current.isArchived ||
+        current.status !== 'active' ||
+        !current.activationCodeHash ||
+        !current.activationExpiresAt ||
+        Date.now() > Date.parse(current.activationExpiresAt)
+      ) {
+        return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+      }
+
+      const validChallenge = await params.verifyChallengeFn(params.recoveryCode, current.activationCodeHash);
+      if (!validChallenge) {
+        return { ok: false, status: 401, code: 'INVALID_RECOVERY_CHALLENGE', error: 'Invalid or expired recovery challenge.' };
+      }
+
+      const dupRes = await client.query(
+        `SELECT id FROM accounts WHERE upper(btrim(user_number)) = upper(btrim($1)) AND id <> $2 LIMIT 1`,
+        [normalizedNew, current.id]
+      );
+      if (dupRes.rows.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'USER_ID_ALREADY_EXISTS',
+          error: 'That User ID is already assigned to another account. Please choose a unique Admin User ID.',
+        };
+      }
+
+      const previousUserNumber = current.userNumber;
+      const updRes = await client.query(
+        `UPDATE accounts
+         SET user_number = $2,
+             password_hash = $3,
+             password_updated_at = now(),
+             activation_code_hash = NULL,
+             activation_expires_at = NULL,
+             must_change_password = false,
+             temp_password_expires_at = NULL,
+             legacy_migration_required = false,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [current.id, normalizedNew, params.newPasswordHash]
+      );
+      const updated = mapAccount(updRes.rows[0]);
+
+      // Revoke ALL active sessions for this account — fresh login required
+      const revokeRes = await client.query(
+        `UPDATE auth_sessions SET revoked_at = now() WHERE account_id = $1 AND revoked_at IS NULL`,
+        [updated.id]
+      );
+      const revokedSessionCount = Number(revokeRes.rowCount ?? 0);
+
+      // Clear stale login and recovery rate limits
+      await client.query(
+        `DELETE FROM auth_rate_limits
+         WHERE bucket_key LIKE $1 OR bucket_key LIKE $2 OR bucket_key LIKE 'admin_recovery%'`,
+        [`admin_login:%:${previousUserNumber.toUpperCase()}`, `admin_login:%:${updated.userNumber.toUpperCase()}`]
+      );
+
+      await this.appendAuditLog(client, {
+        actorType: 'admin',
+        actorId: updated.id,
+        actorRole: updated.adminRoleCode || 'super_admin',
+        action: 'ADMIN_OWNER_RECOVERY_RESET',
+        entityType: 'accounts',
+        entityId: updated.id,
+        before: { userNumber: previousUserNumber },
+        after: {
+          userNumber: updated.userNumber,
+          immutableAccountId: updated.id,
+          role: updated.role,
+          adminRoleCode: updated.adminRoleCode,
+          revokedSessionCount,
+          recoveryChallengeConsumed: true,
+          reason: 'owner_verified_manual_reset',
+        },
+      });
+
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          accountId: updated.id,
+          previousUserNumber,
+          newUserNumber: updated.userNumber,
+          adminRoleCode: updated.adminRoleCode || 'super_admin',
+          revokedSessionCount,
+        },
+      };
+    });
   }
 }
