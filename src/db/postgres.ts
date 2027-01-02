@@ -86,12 +86,14 @@ export function resolvePostgresConnectionConfig(
   const databaseUrl = cleanEnvValue(env.DATABASE_URL);
   if (databaseUrl) {
     const isUnixSocket = databaseUrl.includes('/cloudsql/');
+    const urlRequiresSsl = /sslmode=(require|verify-ca|verify-full)/i.test(databaseUrl);
+    const resolvedSsl = parseSslOption(env.SQL_SSL, isUnixSocket) || (!isUnixSocket && urlRequiresSsl ? { rejectUnauthorized: false } : false);
     return {
       mode: 'database_url',
       isUnixSocket,
       poolConfig: {
         connectionString: databaseUrl,
-        ssl: parseSslOption(env.SQL_SSL, isUnixSocket),
+        ssl: resolvedSsl,
         max: maxPool,
         idleTimeoutMillis: 10000,
         maxLifetimeSeconds: 180,

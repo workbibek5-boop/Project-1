@@ -1,0 +1,25 @@
+# Render Blueprint for strictly FREE (₹0) single-URL deployment
+# Hosting: Render Free Web Service (serves built dist/ + Express /api/*)
+# Database: External Neon Free PostgreSQL (set DATABASE_URL securely in Render dashboard)
+services:
+  - type: web
+    name: eleva-textile
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: SQL_SSL
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: VITE_CLEAN_TEST_MODE
+        value: "false"
